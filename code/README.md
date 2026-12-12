@@ -90,4 +90,30 @@ The cache includes the model ID, prompt and schema, extraction version, file and
 
 The [Gemini model card](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) and [pricing](https://ai.google.dev/gemini-api/docs/pricing) identify the Flash candidate. [NVIDIA's original 12B endpoint](https://build.nvidia.com/nvidia/nemotron-nano-12b-v2-vl/build) is deprecated. The separate [Nano Omni candidate](https://build.nvidia.com/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning/build) uses prompted JSON with local validation. These catalog entries do not establish account access or measured model quality.
 
+## Phase 5B creative inspection
+
+Run these commands from the repository root with the project environment. All three are offline.
+
+```powershell
+python code/creative_review.py
+python code/creative_review.py --case case_216
+python code/creative_review.py --replay
+```
+
+The first command plans every scored request without making model calls. The second shows the catalog checks, evidence IDs and inspection tasks for one request. Replay reads local validation results only. A clean checkout will have no cached experiment results.
+
+**Planning.** `vision/planning.py` uses the filtered delivery, eligible scope, selected limit IDs from measurement, request and experiment notes. It reads the catalog before scheduling media. Script, CTA, attachment count and documented playback span can answer some questions locally. A Latin script alone cannot identify English. A confirmed structural conflict such as a gallery in a single-image placement is marked contradicted. Text routing is heuristic. A missing task does not grant clearance.
+
+The dry run counts requests with a catalog check as creative-dependent, including copy comparisons. Visual tasks are counted per delivery, attachment, crop, window and set of questions. The cold-cache estimate groups equivalent tasks across placements. It assumes one call each, 50 seconds per call and serial execution. The refinement estimate adds at most one targeted follow-up per distinct task. Neither estimate includes retry delays, local decoding, independent verification, service outages or quota waits.
+
+**Observation.** `vision/inspection.py` sends only controlled questions and local pixels. A still or restricted crop travels alone. A video request contains frames from one continuous played interval. The first search samples three equal time bins. A second pass can inspect gaps or edges. Still refinement uses a native-pixel subregion, never expanding outside a restricted crop. The model indexes frames without seeing their timestamps. The decoder supplies the original PTS and time base. Unobserved moments remain unknown.
+
+The local SQLite journal under `.vision-cache/` keeps validated visual facts and usage. The identity includes asset and pixel hashes, exact sample locations and window, crop, question set, method, extraction version, model and prompt. The case, business rule and expected title are omitted deliberately. A cache hit binds the same raw facts to the new task and reevaluates its interpretation. A model alias may change upstream. Invalidate old observations before comparing model revisions.
+
+**Interpretation.** `vision/review.py` reports observed, insufficient or uncertain evidence. Observed means that a model supplied a claim with a location. It does not certify the claim or establish that separately reported features occurred simultaneously. Different claims about the same pixels remain uncertain. An optional, independently budgeted NVIDIA session can investigate unresolved evidence. It cannot override disagreement or substitute automatically for a failed Gemini service. No inspection changes a budget.
+
+**Optional live inspection.** After confirming free access and available quota, set the Gemini selection and a small cap as described above. Run `python code/creative_review.py --case case_216 --job review-1`. The job name is a local accounting label. Reuse it on restart. A new name starts a new budget. A zero cap permits only cached work. The program records an attempt before contacting the provider. An interrupted request remains charged against the cap. Repeating the job reuses completed observations. The optional `--retry` permits one delayed retry on a gateway error, charged to that same cap. Throttling and ambiguous timeouts stop further live requests. Protect the journal like other local diagnostics and leave it out of submissions.
+
+**Validation.** `evaluation/isolation.py` compares the cached grouped postal questions with separate requests for the restricted crop and the original. `evaluation/event_search.py` searches both served windows without expected titles or preselected witness timestamps. It scores returned claims against separately reviewed positive intervals. Finding a witness inside an interval cannot establish exact onset, offset or full-window absence. These small tests measure different tasks from the Phase 5A fixed-frame benchmark.
+
 Use a separate checkout for upstream updates. The official repository and this private implementation have unrelated Git histories. Merging the official branch would import the supplied data into project history.

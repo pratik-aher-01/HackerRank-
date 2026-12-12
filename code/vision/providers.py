@@ -97,13 +97,14 @@ def _unpack(provider, response):
 
 class Provider:
     """One pilot run. Every transport attempt consumes a slot, including retries."""
-    def __init__(self, name, limit=0, timeout=30, retries=0, *, transport=None):
+    def __init__(self, name, limit=0, timeout=30, retries=0, *, transport=None, before_attempt=None):
         if not (type(limit) is int and 0 <= limit <= MAX_CALLS and 0 < timeout <= 90
                 and type(retries) is int and 0 <= retries <= 2):
             raise ValueError("Invalid pilot limits")
         self.name, self.model = name, MODELS[name]
         self.remaining, self.timeout, self.retries = limit, timeout, retries
         self.transport = transport or _post
+        self.before_attempt = before_attempt
         self.stopped = False
 
     def ask(self, instruction, prompt, schema, media):
@@ -120,6 +121,8 @@ class Provider:
             return Usage(attempts, round(1000 * (time.monotonic() - start)), *tokens)
 
         for attempt in range(self.retries + 1):
+            if self.before_attempt:
+                self.before_attempt()
             attempts += 1
             self.remaining -= 1
             try:
@@ -149,7 +152,8 @@ class Provider:
             if status not in (502, 503, 504) or attempt == self.retries or not self.remaining:
                 self.stopped = True
                 raise _http_failure(status, data, usage())
-            time.sleep(2 ** attempt)
+            delay = (10 if self.name == "gemini" else 5) if self.before_attempt else 1
+            time.sleep(delay * 2 ** attempt)
         try:
             result = json.loads(data)
             if not isinstance(result, dict):

@@ -14,6 +14,10 @@ EXTRACTION = f"pts-ceil-v1/av-{av.__version__}/pillow-{pillow_version}/png-rgb"
 Box = tuple[int, int, int, int]
 
 
+class NoFrameError(ValueError):
+    """The requested time was valid, but no later frame started inside playback."""
+
+
 @dataclass(frozen=True)
 class Source:
     case_id: str
@@ -89,7 +93,7 @@ def still(root, source, region: Box | None = None):
         return _sample(source, ImageOps.exif_transpose(raw), region)
 
 
-def window(source, at_ms):
+def windows(source):
     # Adjacent segments form one window. A gap may never be bridged.
     intervals = []
     for lo, hi, _ in source.segments:
@@ -97,7 +101,11 @@ def window(source, at_ms):
             intervals[-1][1] = max(intervals[-1][1], hi)
         else:
             intervals.append([lo, hi])
-    for lo, hi in intervals:
+    return tuple((lo, hi) for lo, hi in intervals)
+
+
+def window(source, at_ms):
+    for lo, hi in windows(source):
         if lo <= at_ms < hi:
             return lo, hi
     raise ValueError("Outside confirmed playback")
@@ -122,7 +130,7 @@ def frame_at(root, source, at_ms: int, region: Box | None = None):
     _, hi = window(source, at_ms)
     for _, frame in _decode(root, source, at_ms, hi):
         return _sample(source, frame.to_image(), region, at_ms, frame)
-    raise ValueError("No subsequent frame inside playback")
+    raise NoFrameError("No subsequent frame inside playback")
 
 
 def clip(root, source, at_ms: int):
