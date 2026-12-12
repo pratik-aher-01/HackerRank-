@@ -1,10 +1,11 @@
-"""Local retrieval benchmark. Does not generate or score recommendations."""
+"""Local retrieval, measurement and allocation diagnostics. No submission artifacts."""
 import json
 from collections import Counter
 from time import perf_counter
 
 from evaluation.pairs import changed_sources, request_pairs
 from evaluation.metrics import benchmark_metrics
+from evaluation.allocation import benchmark_allocations
 from evaluation.reference import load_references
 from retrieval import Archive, retrieve_with_trace
 
@@ -19,8 +20,10 @@ def main():
         plans = load_references(archive.root, samples)
         pairs = request_pairs(archive.root / "marketing_requests.csv")
         changes = [changed_sources(results[a][0], results[b][0]) for a, b in pairs]
-        metrics = benchmark_metrics({i: b for i, (b, _) in results.items()}, plans, pairs)
+        bundles = {i: b for i, (b, _) in results.items()}
+        metrics = benchmark_metrics(bundles, plans, pairs)
         print(json.dumps(metrics, indent=2))
+        print(json.dumps(benchmark_allocations(bundles, plans), indent=2))
         print(json.dumps({
             "scored": len(archive.scored), "samples": len(samples),
             "bundles": len(results), "setup_seconds": round(ready - start, 4),

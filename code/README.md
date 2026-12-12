@@ -1,6 +1,6 @@
-# Evidence retrieval and sample benchmark
+# Evidence retrieval, measurement and allocation
 
-Phases 1 and 2 use Python 3.11 and the standard library. Run these commands from the checkout root with the supplied `dataset/` beside `code/`. The existing Windows environment needs no package installation.
+Phases 1 through 3 use Python 3.11 and the standard library. Run these commands from the checkout root with the supplied `dataset/` beside `code/`. This repository intentionally excludes kickoff inputs and private logs. For a fresh checkout, put the official dataset there separately and use an existing Python 3.11 interpreter or create an environment with `py -3.11 -m venv .venv`.
 
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s code/tests -v
@@ -8,6 +8,7 @@ Phases 1 and 2 use Python 3.11 and the standard library. Run these commands from
 .\.venv\Scripts\python.exe -B code/main.py case_164
 .\.venv\Scripts\python.exe -B code/main.py case_164 --trace
 .\.venv\Scripts\python.exe -B code/main.py case_323 --metrics
+.\.venv\Scripts\python.exe -B code/main.py case_293 --plan
 ```
 
 Use `python3` in place of the Windows executable on Linux or macOS. The inspection CLI writes JSON to stdout. Dates use ISO format and decimals are strings to retain their precision. No command generates a submission.
@@ -32,3 +33,16 @@ Use `python3` in place of the Windows executable on Linux or macOS. The inspecti
 - `measurement/engine.py` records the inputs, source IDs, explanations and rejections for each metric. A reported count of zero yields zero volume and undefined cost per outcome. A partial rate cannot prove compliance. A monetary ceiling applies before other placements use shared funds. Fulfillment capacity stays in its original unit. Neither a ceiling nor a confirmed measurement authorizes spend.
 - `evaluation/verify.py` checks source relationships and arithmetic identities using the underlying counts and spend. For a projected count it checks both inequalities around the floor. It accepts the interpreted business terms as inputs, so arithmetic verification alone cannot validate an interpretation.
 - `evaluation/metrics.py` compares the placements actually covered by worked examples. Numerical tolerance is 0.005 in the reported unit. Nulls, statuses, inclusive limit checks and exact report IDs in the cited source set are measured separately. Pair diagnostics compare unordered values and states across all deliveries. A change in an ineligible delivery may affect this diagnostic without affecting a future plan.
+
+## Allocation diagnostics
+
+`allocation.allocate(bundle)` returns one internal plan with the funding or rejection reasons for every placement. The evidence on each candidate includes the delivery measurements, approval IDs and applicable ceilings. The CLI prints the complete plan in JSON. Only use the evaluation modules for offline checks.
+
+- `contracts.py` reads the supported signed quote formats. A combined option names every indivisible line and its projected qualifying and review counts. Two options sharing a placement cannot be bought together. A change in the local or account-wide limit changes the feasible options without changing the solver.
+- `candidates.py` separates historical merit from eligibility. Split deliveries can be pooled only on a supported common assignment with matching review windows. The rate uses sums of underlying counts. Missing evidence or unresolved production clearance can block a placement even when the historical cost is low.
+- `engine.py` ranks divisible spend by qualifying outcomes or net contribution per dollar inside the current budget and caps. It treats historical rates as a ranking signal for this decision. It flags buys above observed spend when no local or shared dollar cap is supplied. A positive unit capacity is converted to a whole-cent ceiling using the observed yield. Actual future volume can differ.
+- When the caps form nested groups, moving a dollar to a better available placement improves the objective. Crossing groups can break this argument. Suppose A and B share a one-dollar scope, and A and C share a one-dollar group. A earns 10 per dollar, B and C earn 9 each. With two dollars available, greedy takes A and earns 10. B plus C earns 18. For crossing groups the solver enumerates fill orders. This is intended for the small supplied cases, with at most six client deliveries and one shared group. It is not a general-purpose large linear solver.
+- Fixed blocks are compared by total projected return. A 71-dollar block for seven outcomes has a better rate than a 150-dollar block for eleven, but an exclusive volume purchase favors eleven. For signed combined options the solver enumerates subsets and checks both combined and market-specific rates using the supplied forecasts. Unsupported quote formats require review.
+- `evaluation/allocation.py` independently recomputes feasibility from the filtered bundle and fresh measurements. It shares the terms interpreter and checks arithmetic and constraints independently of ranking. The benchmark reports exact funded placement sets, amount matches across the union of funded keys, remaining balances and detected violations. The scored run has no reference decisions. These checks cannot prove optimality or validate every natural-language interpretation.
+
+Use a separate checkout for upstream updates. The official repository and this private implementation have unrelated Git histories. Merging the official branch would import the supplied data into project history.
