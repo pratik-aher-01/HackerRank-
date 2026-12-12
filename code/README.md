@@ -1,9 +1,11 @@
-# Evidence retrieval, measurement, allocation and experiments
+# Campaign evidence, allocation, experiments and the visual pilot
 
 Phases 1 through 4 use Python 3.11 and the standard library. Run these commands from the checkout root with the supplied `dataset/` beside `code/`. This repository intentionally excludes kickoff inputs and private logs. For a fresh checkout, put the official dataset there separately and use an existing Python 3.11 interpreter or create an environment with `py -3.11 -m venv .venv`.
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install -r code/requirements.txt
 .\.venv\Scripts\python.exe -B -m unittest discover -s code/tests -v
+.\.venv\Scripts\python.exe -B code/pilot.py
 .\.venv\Scripts\python.exe -B code/benchmark.py
 .\.venv\Scripts\python.exe -B code/main.py case_164
 .\.venv\Scripts\python.exe -B code/main.py case_164 --trace
@@ -58,5 +60,30 @@ The local language reader recognizes limited wording and can miss paraphrases. P
 `evaluation/experiments.py` checks membership, cited records, metric identities, contrasts, eligible leaders and quote feasibility without calling the comparison or trial calculators. The verifier shares interpretation inputs, so a mistaken interpretation can survive verification. The benchmark combines both dataset splits for experiment diagnostics and reports sample agreement separately.
 
 For a buy above historical spend without a local dollar cap, the scale check reports the excess and the next eligible alternative. The break-even ratio is the alternative's historical yield divided by the selected placement's yield. If marginal yield falls below that fraction of the selected placement's historical yield, re-evaluate the next dollar. This assumes the alternative holds its own observed yield.
+
+## Phase 5A visual pilot
+
+The offline command above checks 13 manually inspected samples across six groups without sending data. PyAV supplies FFmpeg decoding and Pillow preserves original pixels when cropping. Neither library is needed for the Phase 1–4 decision engine. The pilot has no path into allocation.
+
+- `vision/media.py` joins a filtered delivery to the ordered attachments in its catalog entry. A video requires segment evidence. Adjacent segments can be inspected continuously, gaps cannot. The frame at or after a requested time must start inside the same half-open window. Each citation keeps original PTS and time base, microseconds rounded only for display and protocol, segment IDs and source hash. A crop uses original pixel coordinates with exclusive right and bottom edges. Missing target text on one frame says nothing about the rest of the video.
+- `vision/evidence.py` asks fixed visual questions. Only the selected pixels, controlled task instructions, sample indices and timestamps are sent. The model cannot call tools. Its transcription remains untrusted data. The parser rejects extra fields, reordered or missing samples, and invented timestamps. An observation can be uncertain. A matched timestamp alone cannot validate what is visible.
+- `evaluation/visual_pilot.py` defines the inspection inputs. `evaluation/visual_reference.py` holds separate visual inspection notes for scoring only. The pilot checks title overlays in two served windows, guide editions, a bilingual sign, a postal code before and after a proposed crop, a price with its line requirement and three carousel cards. The crop is a hypothetical edit. The reference is a small review set without independent human adjudication.
+- The factual score counts one target transcription or absence check and one main object per validated sample. Matching ignores case, whitespace and trailing periods or colons. A positive transcription or object that disagrees with the reference counts as unsupported for this diagnostic. This strict comparison can penalize valid variants. Grounding requires the reference text or absence at the correct original frame. Report valid live response groups over attempted groups separately from accuracy. Rejections, skipped groups and missing usage have no invented scores. Cached results contribute to factual checks only. Total tokens come from the provider and can include reasoning.
+
+An exploratory Windows en-US OCR pass on the 13 original PNG inputs recovered four of the nine positive targets as exact case-insensitive substrings after whitespace normalization. It missed both video titles, the bilingual sign, the postal code and the price. Negative samples were excluded because untargeted OCR cannot establish absence. This local check is separate from the provider benchmark and requires no runtime OCR dependency.
+
+### Optional free pilot
+
+Use local process variables as shown in `code/.env.example`. The application never loads a file of secrets. Confirm free access, remaining quota, provider data terms and disabled billing for the selected account before enabling requests. The program cannot inspect your billing settings. Leave the limit at zero if unsure. Do not paste keys into a shell command captured by a trace.
+
+1. For Google, provide `GEMINI_API_KEY`, set `VISION_FREE_PROVIDER=gemini` and start with `VISION_REQUEST_LIMIT=1`. Run `python code/pilot.py --provider gemini`.
+2. For NVIDIA, provide `NVIDIA_API_KEY`, set `VISION_FREE_PROVIDER=nvidia` and start with the same one-request limit. Run `python code/pilot.py --provider nvidia`.
+3. Recheck remaining quota before increasing the per-invocation cap. Six groups require at most six live attempts in a run. Successful groups are reused from `.vision-cache/`. The cap resets on a new invocation. Zero permits cached reads only. The CLI uses no retries, spaces live groups by ten seconds and stops live requests after a failure. The adapter allows at most two optional retries on selected gateway errors, each charged against the cap. Rate limits and ambiguous timeouts stop the run. No fallback model or paid route is configured.
+
+Use the same frames for both providers first. Optional `--native` also sends a silent MP4 of the relevant continuous served interval for context. The provider must still return observations for the exact local frames. This mode has a distinct cache key. Audio and independent event localization are outside this pilot.
+
+The cache includes the model ID, prompt and schema, extraction version, file and pixel hashes, delivery, attachment, played segments, timestamps, region and optional clip hash. Only validated observations and usage are stored, never placement approval. Keep this local cache outside submission archives. Model aliases can change upstream, so invalidate the cache before comparing new provider revisions.
+
+The [Gemini model card](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) and [pricing](https://ai.google.dev/gemini-api/docs/pricing) identify the Flash candidate. [NVIDIA's original 12B endpoint](https://build.nvidia.com/nvidia/nemotron-nano-12b-v2-vl/build) is deprecated. The separate [Nano Omni candidate](https://build.nvidia.com/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning/build) uses prompted JSON with local validation. These catalog entries do not establish account access or measured model quality.
 
 Use a separate checkout for upstream updates. The official repository and this private implementation have unrelated Git histories. Merging the official branch would import the supplied data into project history.
