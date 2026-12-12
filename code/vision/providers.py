@@ -3,13 +3,13 @@ from base64 import b64encode
 from dataclasses import dataclass
 import http.client
 import json
-import os
+import socket
+import ssl
 import time
+from .config import ConfigurationError, MAX_CALLS, credential
 
 MODELS = {"gemini": "gemini-3.8-flash",
           "nvidia": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"}
-KEYS = {"gemini": "GEMINI_API_KEY", "nvidia": "NVIDIA_API_KEY"}
-MAX_CALLS = 6
 
 
 @dataclass(frozen=True)
@@ -22,17 +22,28 @@ class Usage:
 
 
 class Failure(Exception):
-    def __init__(self, reason, usage=None):
+    def __init__(self, reason, usage=None, category="response_validation"):
         super().__init__(reason)
         self.usage = usage
+        self.category = category
+
+
+def _http_failure(status, data, usage):
+    # Never surface server text, which may contain account details or request headers.
+    if status == 429:
+        return Failure("rate limited", usage, "quota")
+    if status in (401, 403) or (status == 400 and b"API_KEY_INVALID" in data):
+        return Failure(f"HTTP {status} credential rejected or access denied", usage, "authentication")
+    if status == 404 or (status == 400 and b"model_not_found" in data):
+        return Failure(f"HTTP {status} model or endpoint unavailable", usage, "model")
+    if status in (400, 413, 415, 422):
+        return Failure(f"HTTP {status} request format or media rejected", usage, "request")
+    reason = {0: "transport failure", 408: "timeout"}
+    return Failure(reason.get(status, f"HTTP {status}"), usage, "transport")
 
 
 def _post(provider, body, timeout):
-    if os.environ.get("VISION_FREE_PROVIDER") != provider:
-        raise Failure("free account not confirmed")
-    key = os.environ.get(KEYS[provider])
-    if not key or not key.isascii() or not key.isprintable():
-        raise Failure("missing or invalid credential")
+    key = credential(provider)
     headers = {"Content-Type": "application/json"}
     if provider == "gemini":
         host = "generativelanguage.googleapis.com"
@@ -45,12 +56,12 @@ def _post(provider, body, timeout):
     try:
         conn.request("POST", path, body=body, headers=headers)
         reply = conn.getresponse()
-        if reply.status != 200:
-            return reply.status, b""
         data = reply.read(256_001)
-        if len(data) > 256_000 or key.encode() in data:
-            raise Failure("unsafe response")
-        return 200, data
+        if len(data) > 256_000:
+            raise Failure("response exceeds safety limit", category="response_safety")
+        if key.encode() in data:
+            raise Failure("response failed credential redaction check", category="response_safety")
+        return reply.status, data
     finally:
         conn.close()
 
@@ -97,10 +108,10 @@ class Provider:
 
     def ask(self, instruction, prompt, schema, media):
         if self.stopped or not self.remaining:
-            raise Failure("request budget closed")
+            raise Failure("request budget closed", category="skipped")
         body = json.dumps(_body(self.name, instruction, prompt, schema, media)).encode()
         if len(body) > 4_000_000:
-            raise Failure("local pilot size limit")
+            raise Failure("local pilot size limit", category="request")
         start = time.monotonic()
         tokens = (None, None, None)
         attempts = 0
@@ -113,18 +124,31 @@ class Provider:
             self.remaining -= 1
             try:
                 status, data = self.transport(self.name, body, self.timeout)
-            except Failure:
+            except ConfigurationError as error:
+                self.remaining += 1
                 self.stopped = True
-                raise Failure("credential or response safety check failed", usage()) from None
+                raise Failure(str(error), category="configuration") from None
+            except Failure as error:
+                self.stopped = True
+                # Never forward an arbitrary exception supplied by a transport.
+                if self.transport is _post and error.category == "response_safety":
+                    raise Failure(str(error), usage(), error.category) from None
+                raise Failure("transport failed a safety check", usage(), "response_safety") from None
+            except (ssl.SSLError, socket.gaierror, PermissionError) as error:
+                self.stopped = True
+                reason = ("TLS connection failed" if isinstance(error, ssl.SSLError) else
+                          "hostname resolution failed" if isinstance(error, socket.gaierror) else
+                          "network access denied")
+                raise Failure(reason, usage(), "transport") from None
             except (OSError, http.client.HTTPException) as error:
+                data = b""
                 status = 408 if isinstance(error, TimeoutError) else 0
             if status == 200:
                 break
             # Stop the whole run on throttling. Never retry ambiguous timeouts.
             if status not in (502, 503, 504) or attempt == self.retries or not self.remaining:
                 self.stopped = True
-                reason = {0: "transport failure", 408: "timeout", 429: "rate limited"}
-                raise Failure(reason.get(status, f"HTTP {status}"), usage())
+                raise _http_failure(status, data, usage())
             time.sleep(2 ** attempt)
         try:
             result = json.loads(data)

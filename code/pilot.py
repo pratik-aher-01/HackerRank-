@@ -2,15 +2,16 @@
 import argparse
 from dataclasses import asdict
 import json
-import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 
 from evaluation.visual_pilot import pilot
 from evaluation.visual_reference import check_inputs, score
 from retrieval import Archive
 from vision.evidence import inspect
-from vision.providers import Failure, KEYS, MODELS, Provider
+from vision.config import ConfigurationError, credential, request_limit
+from vision.providers import Failure, MODELS, Provider
 
 CACHE = Path(__file__).resolve().parents[1] / ".vision-cache"
 
@@ -30,10 +31,13 @@ def summarize(groups):
     return result
 
 
-def run(archive, provider=None, *, native=False, cache=CACHE):
+def run(archive, provider=None, *, native=False, cache=CACHE, probe=False):
     groups = list(pilot(archive))
     for name, targets in groups:
         check_inputs(name, targets)
+    if probe:
+        # One small real pilot crop through the same media, schema and validation path.
+        groups = [("probe", dict(groups)["guides"][:1])]
     results = {}
     for name, targets in groups:
         if provider is None:
@@ -43,12 +47,15 @@ def run(archive, provider=None, *, native=False, cache=CACHE):
             result = inspect(archive.root, provider, targets, cache,
                              native=native and targets[0].sample.pts is not None)
         except Failure as exc:
-            results[name] = {"error": str(exc), "usage": asdict(exc.usage) if exc.usage else None}
+            results[name] = {"category": exc.category, "error": str(exc),
+                             "usage": asdict(exc.usage) if exc.usage else None}
             if exc.usage:
                 provider.stopped = True
             continue
-        results[name] = dict(score=score(name, result.observations), cached=result.cached,
-                             key=result.cache_key, usage=None if result.cached else asdict(result.usage))
+        results[name] = dict(cached=result.cached, cache_id=result.cache_key,
+                             usage=None if result.cached else asdict(result.usage))
+        if not probe:
+            results[name]["score"] = score(name, result.observations)
         if not result.cached and provider.remaining and name != groups[-1][0]:
             time.sleep(10)
     return results
@@ -57,23 +64,33 @@ def run(archive, provider=None, *, native=False, cache=CACHE):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=list(MODELS))
+    parser.add_argument("--probe", action="store_true", help="Send one small uncached pilot crop")
     parser.add_argument("--native", action="store_true", help="Include silent context for timed samples")
     args = parser.parse_args()
+    if args.probe and (not args.provider or args.native):
+        parser.error("Use --probe with one --provider and no --native")
     provider = None
     if args.provider:
-        value = os.environ.get("VISION_REQUEST_LIMIT") or "0"
-        if value not in ("0", "1", "2", "3", "4", "5", "6"):
-            parser.error("The request cap must be an integer between 0 and 6.")
-        limit = int(value)
-        if limit and (os.environ.get("VISION_FREE_PROVIDER") != args.provider or
-                      not os.environ.get(KEYS[args.provider])):
-            parser.error("Confirm free access and configure the matching provider key first.")
-        provider = Provider(args.provider, limit=limit)
+        try:
+            limit = request_limit()
+            if limit:
+                credential(args.provider)
+            elif args.probe:
+                raise ConfigurationError("Probe disabled by VISION_REQUEST_LIMIT=0")
+        except ConfigurationError as exc:
+            parser.error("configuration failure - " + str(exc))
+        provider = Provider(args.provider, limit=1 if args.probe else limit, timeout=90)
     with Archive() as archive:
-        results = run(archive, provider, native=args.native)
+        if args.probe:
+            with TemporaryDirectory() as tmp:
+                results = run(archive, provider, cache=Path(tmp), probe=True)
+        else:
+            results = run(archive, provider, native=args.native)
     # No provider response text, secrets, headers or original media go to stdout.
     print(json.dumps({"model": provider.model if provider else None, "groups": results,
-                      "summary": summarize(results)}, indent=2))
+                      "summary": None if args.probe else summarize(results)}, indent=2))
+    if any(g.get("category") not in (None, "skipped") for g in results.values()):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -74,11 +74,15 @@ An exploratory Windows en-US OCR pass on the 13 original PNG inputs recovered fo
 
 ### Optional free pilot
 
-Use local process variables as shown in `code/.env.example`. The application never loads a file of secrets. Confirm free access, remaining quota, provider data terms and disabled billing for the selected account before enabling requests. The program cannot inspect your billing settings. Leave the limit at zero if unsure. Do not paste keys into a shell command captured by a trace.
+Use local environment variables or a private UTF-8 `code/.env` following `code/.env.example`. The loader looks up only the four pilot settings, first in the process environment, then in `code/.env`, then in the repository root `.env`. An explicitly empty setting overrides lower-priority files. Quoted values, full-line comments and whitespace-separated inline comments are supported. The loader never executes shell syntax, expands references or exports secrets. Keep the template empty of keys and exclude local files from any submission archive.
 
-1. For Google, provide `GEMINI_API_KEY`, set `VISION_FREE_PROVIDER=gemini` and start with `VISION_REQUEST_LIMIT=1`. Run `python code/pilot.py --provider gemini`.
-2. For NVIDIA, provide `NVIDIA_API_KEY`, set `VISION_FREE_PROVIDER=nvidia` and start with the same one-request limit. Run `python code/pilot.py --provider nvidia`.
+Confirm free access, remaining quota, provider data terms and disabled billing for the selected account before enabling requests. The program cannot inspect your billing settings. Leave the limit at zero if unsure. Do not paste keys into shell commands or traces.
+
+1. For Google, provide `GEMINI_API_KEY`, set `VISION_FREE_PROVIDER=gemini` and start with `VISION_REQUEST_LIMIT=1`. Run `python code/pilot.py --provider gemini --probe`.
+2. For NVIDIA, provide `NVIDIA_API_KEY`, set `VISION_FREE_PROVIDER=nvidia` and start with the same one-request limit. Run `python code/pilot.py --provider nvidia --probe`.
 3. Recheck remaining quota before increasing the per-invocation cap. Six groups require at most six live attempts in a run. Successful groups are reused from `.vision-cache/`. The cap resets on a new invocation. Zero permits cached reads only. The CLI uses no retries, spaces live groups by ten seconds and stops live requests after a failure. The adapter allows at most two optional retries on selected gateway errors, each charged against the cap. Rate limits and ambiguous timeouts stop the run. No fallback model or paid route is configured.
+
+Each probe uses one uncached guide crop, checks the full response contract, reports usage and discards its temporary cache. Omit `--probe` to benchmark the six groups. A local configuration rejection consumes no request. The CLI reports fixed error categories for authentication, quota, model access, request format, transport, response safety and validation. It never prints request headers, raw server errors or generated text. Failed groups produce a nonzero exit code. Skipped groups are excluded from accuracy and live usage. NVIDIA receives additional JSON wrapper instructions because the endpoint uses prompted JSON. Both providers must pass identical field and timestamp checks.
 
 Use the same frames for both providers first. Optional `--native` also sends a silent MP4 of the relevant continuous served interval for context. The provider must still return observations for the exact local frames. This mode has a distinct cache key. Audio and independent event localization are outside this pilot.
 

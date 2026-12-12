@@ -210,6 +210,24 @@ class VisualTests(unittest.TestCase):
         self.assertIsNone(report["total_tokens"])
         self.assertEqual(self.send.call_count, 1)
 
+    def test_probe_uses_one_crop_and_does_not_score(self):
+        provider = Provider("gemini", 1, transport=self.send)
+        report = run(self.archive, provider, cache=self.cache, probe=True)
+        self.assertEqual(list(report), ["probe"])
+        self.assertNotIn("score", report["probe"])
+        self.assertEqual(report["probe"]["usage"]["attempts"], 1)
+        body = json.loads(self.send.call_args.args[1])
+        self.assertEqual(sum("inlineData" in p for p in body["contents"][0]["parts"]), 1)
+        self.assertEqual(self.send.call_count, 1)
+
+    def test_nvidia_wrapper_remains_mandatory(self):
+        send = Mock(return_value=reply([row()], "nvidia"))
+        with self.assertRaisesRegex(Failure, "object containing observations"):
+            inspect(self.root, Provider("nvidia", 1, transport=send), self.offer, self.cache)
+        body = json.loads(send.call_args.args[1])
+        self.assertIn('{"observations":[', body["messages"][0]["content"])
+        self.assertFalse(list(self.cache.iterdir()))
+
     def test_optional_video_context_distinct_from_stills(self):
         self.send.return_value = reply({"observations": [row(1001001)]})
         target = self.groups["opening"][:1]
