@@ -1,0 +1,30 @@
+# Keep the private project history independent of the official checkout.
+/*
+!/.gitignore
+!/code/
+/code/**
+!/code/**/
+!/code/**/*.py
+!/code/README.md
+!/code/requirements.txt
+!/code/pyproject.toml
+# Supplied empty stub. Remove this rule when implementing the final evaluator.
+/code/evaluation/main.py
+
+# Local-only files, even if a tool writes them under code/.
+**/.venv/
+**/venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.env*
+**/dataset/
+**/media/
+**/traces/
+**/agent-trace/
+**/output/
+**/tmp/
+**/build/
+**/dist/
+**/secrets.py
+**/credentials.py
+**/*.tmp.py
