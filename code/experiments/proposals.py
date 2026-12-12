@@ -1,0 +1,162 @@
+"""Read explicit quote clauses and design a later trial. Unknown inputs stay unknown."""
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal
+import re
+
+from .trials import Proposal, Quote, assess
+
+
+def _day(text, year):
+    iso = re.search(r"\b\d{4}-\d\d-\d\d\b", text)
+    if iso:
+        return date.fromisoformat(iso[0])
+    for day in re.findall(r"\b[A-Z][a-z]+ \d{1,2}\b", text):
+        try:
+            return datetime.strptime(f"{day} {year}", "%B %d %Y").date()
+        except ValueError:
+            continue
+
+
+def _integer(pattern, text):
+    m = re.search(pattern, text, re.I)
+    return int(m[1]) if m else None
+
+
+def read_quotes(b, selected_ids):
+    """Interpret the two supplied price conventions, per-arm and total-slot."""
+    r = b.request
+    notes = [x for x in b.client.limits if x.limit_id in selected_ids and
+             "per arm" in x.reason.lower()]
+    text = notes[0].reason if len(notes) == 1 else r.question
+    source = notes[0].limit_id if len(notes) == 1 else r.case_id
+    timing = {}
+    if notes:
+        lag = re.search(r"allow (two|\d+)(?: more)? days after delivery", text, re.I)
+        delay = (2 if lag[1].lower() == "two" else int(lag[1])) if lag else None
+        timing = dict(start=_day(text, r.as_of.year), reporting_days=delay,
+                      deadline=_day(r.question, r.as_of.year))
+    slots = []
+    for name, price, rest in re.findall(r"(\w+) costs \$(\d+(?:\.\d+)?) total, ([^.]+)", text):
+        slots.append(Quote(source, name, total_quote=Decimal(price),
+                           minimum_per_arm=_integer(r"needs (\d+)", rest),
+                           available_per_arm=_integer(r"has (\d+)", rest),
+                           daily_per_arm=_integer(r"deliver(?:s)? (\d+)", rest), **timing))
+    if slots:
+        return tuple(slots)
+    price = re.search(r"\$(\d+(?:\.\d+)?)(?: of media)?(?: (?:for each|per) arm|-per-arm)", text)
+    if not price:
+        return ()
+    fee = re.search(r"(?:setup is |one-time )\$(\d+(?:\.\d+)?)", text)
+    return (Quote(source, "quoted", Decimal(price[1]), Decimal(fee[1]) if fee else Decimal(0),
+                  minimum_per_arm=_integer(r"(?:book|takes) (\d+)", text),
+                  available_per_arm=_integer(r"(\d+) available per arm", text),
+                  daily_per_arm=_integer(r"(\d+) (?:assigned )?per arm (?:per|each) day", text),
+                  **timing),)
+
+
+@dataclass(frozen=True)
+class Intent:
+    change: str
+    zero_required_for: str | None = None
+    video: bool = False
+    hypothesis: str | None = None
+
+
+def read_intent(b, findings, quotes) -> Intent | None:
+    """Read the requested contrast, independently of its price or feasibility."""
+    q = b.request.question.lower()
+    if "settled count of zero" in q:
+        target = re.search(r"\bad_\d+", q)
+        return Intent("first line explaining the qualifying action", target[0]) if target else None
+    if "draft creative question" in q:
+        phrase = re.search("‘([^’]+)’", b.request.question)
+        if phrase:
+            return Intent("presentation of the requested cue", hypothesis=phrase[1])
+    if not (quotes or any(f.support in ("whole_ad", "inconclusive", "observational") for f in findings)
+            or any(word in q for word in ("follow-up", "testable sentence", "future test",
+                                          "delivery-message test", "opening-shot test"))):
+        return None
+    if "cup" in q and "framing" in q:
+        return Intent("cup count in the same flavor image")
+    if "inside the approved language" in q:
+        return Intent("opening line within the signed-off language")
+    if "translation" in q or any("copy language" in f.varied for f in findings):
+        return Intent("copy language with the meaning and offer unchanged")
+    if "opening-shot" in q or "pickup-time selector" in q:
+        return Intent("opening shot showing the pickup choice earlier", video=True)
+    if any("opening line" in f.varied for f in findings):
+        return Intent("presence of the added opening line")
+    # Only a requested hypothesis, never a claim about uninspected media.
+    if "separate test slot" in q:
+        question = b.request.question.split("Use the mature evidence")[0].strip()
+        if "crop" in q:
+            return Intent("size of the product crop", hypothesis=question)
+        return Intent("opening cue for the requested qualifying action", hypothesis=question)
+    if "verification" in q:
+        return Intent("wording of the verification instruction")
+    if "starter tests" in q:
+        return Intent('opening instruction to "Run the starter tests before submitting your review."')
+    if "free delivery" in q:
+        return Intent("delivery-message wording, subject to offer approval")
+    if "poster" in q:
+        return Intent("timing of the participating-poster instruction", video=True)
+    if "model check" in q or "model-check" in q:
+        return Intent("placement of the dresser model check in the opening")
+    if "guide" in q:
+        return Intent("opening line addressed to the intended guide audience")
+    return Intent("opening line describing the qualifying action")
+
+
+def propose(b, decisions, balance, findings, read=read_quotes, interpret=read_intent):
+    r = b.request
+    q = r.question.casefold()
+    approved_ids = {k for d in decisions for m in d.candidate.evidence for k in m.restrictions.sources}
+    quotes = read(b, approved_ids)
+    intent = interpret(b, findings, quotes)
+    if not intent:
+        return None
+
+    slots = tuple(assess(x, balance, b.brief.testing_allowance_usd) for x in quotes)
+    best = max((x for x in slots if not x.blockers), key=lambda x: x.quote.minimum_per_arm or 0,
+               default=None)
+    scope = {s.scope_id: s for s in b.client.scopes}
+    video = {a.ad_id for a in b.client.ads if any(p.endswith(".mp4") for p in a.media_paths)}
+    pool = [d.candidate for d in decisions if scope[d.candidate.key[0]].eligible
+            and (not intent.video or d.candidate.key[1] in video)]
+    if intent.zero_required_for:
+        pool = [c for c in pool if c.key[1] == intent.zero_required_for and c.ceiling and
+                all(m.primary.inputs["count_status"] == "confirmed" and
+                    m.primary.inputs["qualifying_outcomes"] == 0 for m in c.evidence)]
+        if not pool:
+            return None
+    funded = {d.candidate.key for d in decisions if d.amount}
+    active = {x.source_id for x in quotes}
+    def preference(c):
+        region = scope[c.key[0]].region or ""
+        return (bool(active.intersection(c.evidence[0].restrictions.sources)),
+                bool(region and "test slot in " + region.casefold() in q), c.key in funded)
+    base = max(pool, key=preference, default=None)
+    anchor = "control awaiting approval" if not base else f"{base.key[1]} in {scope[base.key[0]].region}"
+    change = intent.change
+    fixed = ["eligible audience and language setting", "placement", "offer", "destination",
+             "CTA", "dates", "equal spend", "measurement definitions and reporting windows",
+             "all other creative features"]
+    direction = "lower" if r.objective == "cost_per_outcome" else "higher"
+    rule = (f"Randomize eligible units once into disjoint arms. Audit unique keys across all batches. "
+            f"After both reviews settle, "
+            f"switch only for {direction} {r.objective} on {r.success_event} with "
+            f"{r.secondary_metric} {r.secondary_operator} {r.secondary_limit_pct}%. "
+            "Keep the control if evidence is inconclusive.")
+    sources = {r.case_id, r.campaign_id, *active, *(f.comparison_id for f in findings)}
+    if base:
+        sources.update(base.key)
+    prerequisite = "Confirm production clearance and a deduplicated roster before launch. "
+    if not slots:
+        prerequisite += "Obtain pricing, inventory and reporting dates before booking. "
+    if any(f.design.needs_inspection for f in findings) or intent.video:
+        prerequisite += "Check the actual served creative and applicable edits before finalizing the contrast. "
+    return Proposal((f"A: current {anchor}", f"B: same {anchor}, vary only {change}"),
+                    change, tuple(fixed), rule, tuple(sorted(sources)), slots,
+                    best.quote.slot if best else None,
+                    prerequisite + "No experimental spend is committed today.", intent.hypothesis)

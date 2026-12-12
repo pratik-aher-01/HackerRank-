@@ -5,10 +5,24 @@ from decimal import Decimal
 from fractions import Fraction
 from itertools import combinations, permutations
 
+from experiments.comparison import Finding, analyze
+from experiments.proposals import propose
+from experiments.semantics import Interpreter, interpret
+from experiments.trials import Proposal
 from measurement import measure
 from models import EvidenceBundle
 from .candidates import Candidate, candidates
 from .contracts import Contract, Key, Option, contract, passes
+
+
+@dataclass(frozen=True)
+class ScaleCheck:
+    observed_spend: Decimal
+    additional_exposure: Decimal
+    confirmed_outcomes: int
+    minimum: int | None
+    alternative: Key | None
+    break_even_yield_ratio: Fraction | None
 
 
 @dataclass(frozen=True)
@@ -17,6 +31,7 @@ class Decision:
     amount: Decimal
     reasons: tuple[str, ...]
     extrapolation: bool = False
+    scale_check: ScaleCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +54,8 @@ class Plan:
     selected: tuple[str, ...] = ()
     alternatives: tuple[OptionCheck, ...] = ()
     options: tuple[Option, ...] = ()
+    comparisons: tuple[Finding, ...] = ()
+    proposal: Proposal | None = None
 
     @property
     def amounts(self) -> dict[Key, Decimal]:
@@ -135,9 +152,11 @@ def _packages(b, policy, eligible, caps):
     return best, chosen, tuple(checks)
 
 
-def allocate(b: EvidenceBundle) -> Plan:
+def allocate(b: EvidenceBundle, reader: Interpreter = interpret) -> Plan:
     policy = contract(b)
-    rows = tuple(candidates(b, measure(b), policy))
+    metrics = measure(b)
+    findings = analyze(b, metrics, reader)
+    rows = tuple(candidates(b, metrics, policy, findings))
     eligible = [c for c in rows if not c.blockers]
     budget = b.request.budget_usd
     caps = {s.scope_id: s.max_spend_usd if s.max_spend_usd is not None else budget
@@ -177,9 +196,17 @@ def allocate(b: EvidenceBundle) -> Plan:
         beyond_history = (policy.kind == "divisible" and inputs["scope_cap"] is None
                           and inputs["ad_cap"] is None and c.shared_cap is None
                           and amount > sum(m.primary.inputs["spend_usd"] for m in c.evidence))
+        scale = None
         if beyond_history:
+            observed = sum(m.primary.inputs["spend_usd"] for m in c.evidence)
+            backup = max((x for x in eligible if x.key != c.key and x.ceiling > funded.get(x.key, 0)),
+                         key=lambda x: x.merit, default=None)
+            scale = ScaleCheck(observed, amount - observed,
+                               sum(m.primary.inputs["qualifying_outcomes"] for m in c.evidence),
+                               c.evidence[0].terms.minimum_outcomes, backup.key if backup else None,
+                               backup.merit / c.merit if backup else None)
             reasons += ("Spend exceeds the observed cohort. Recheck marginal yield before scaling further.",)
-        decisions.append(Decision(c, amount, reasons, beyond_history))
+        decisions.append(Decision(c, amount, reasons, beyond_history, scale))
     balance = budget - sum(funded.values())
     review = tuple(sorted({flag for c in rows for flag in c.review}))
     if not budget:
@@ -197,4 +224,4 @@ def allocate(b: EvidenceBundle) -> Plan:
     else:
         explanation = "No further supported spend. " + _balance_note(b, rows, funded, caps)
     return Plan(b.request.case_id, method, tuple(decisions), balance, explanation,
-                review, selected, checks, policy.options)
+                review, selected, checks, policy.options, findings, propose(b, decisions, balance, findings))

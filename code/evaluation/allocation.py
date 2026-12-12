@@ -4,6 +4,8 @@ from decimal import Decimal
 
 from allocation import Plan, allocate
 from allocation.contracts import contract
+from evaluation.experiments import diagnostics, verify_experiments
+from experiments.semantics import Interpreter, interpret
 from measurement import measure
 from models import EvidenceBundle
 
@@ -35,12 +37,13 @@ def _package_violations(rules, request, plan, funded, groups):
     return errors
 
 
-def verify_plan(b: EvidenceBundle, plan: Plan) -> list[str]:
+def verify_plan(b: EvidenceBundle, plan: Plan, reader: Interpreter = interpret) -> list[str]:
     """Use fresh measurements, never trust the candidate's merit or eligibility bit."""
     r = b.request
     rules = contract(b)
     groups = defaultdict(list)
-    for row in measure(b):
+    metrics = measure(b)
+    for row in metrics:
         groups[row.scope_id, row.ad_id].append(row)
     scopes = {s.scope_id: s for s in b.client.scopes}
     errors = []
@@ -54,6 +57,7 @@ def verify_plan(b: EvidenceBundle, plan: Plan) -> list[str]:
         return errors + ["invalid monetary amount"]
     if plan.unallocated < 0 or sum(x.amount for x in plan.decisions) + plan.unallocated != r.budget_usd:
         errors.append("budget conservation")
+    errors.extend(verify_experiments(b, plan, metrics, reader))
     funded = plan.amounts
     if funded and rules.review:
         errors.append("unresolved approval")
@@ -94,13 +98,6 @@ def verify_plan(b: EvidenceBundle, plan: Plan) -> list[str]:
         if rules.kind == "full_budget" and amount != r.budget_usd:
             errors.append("incomplete budget block")
         ids = {x.delivery_id for x in items}
-        assignments = [a for a in b.client.comparisons if a.delivery_id in ids]
-        arms = {(a.comparison_id, a.arm_id) for a in assignments}
-        same_arm = {a.delivery_id for a in b.client.comparisons if (a.comparison_id, a.arm_id) in arms}
-        if same_arm - ids or (len(ids) > 1 and (len(arms) != 1 or same_arm != ids or
-                not any("disjoint subjects" in a.assignment_method.lower() or
-                        "passed deduplication" in a.assignment_method.lower() for a in assignments))):
-            errors.append("unverified delivery pooling")
         if any(x.primary.value is None or x.primary.status not in ("projected", "confirmed") for x in items):
             errors.append("unconfirmed primary")
         if r.objective == "net_value" and sum(x.primary.value or 0 for x in items) <= 0:
@@ -163,6 +160,7 @@ def benchmark_allocations(bundles, references):
                                  balance=str(p.unallocated), expected_balance=str(reference.unallocated))
     scored = [p for i, p in plans.items() if i not in references]
     return dict(samples=len(references), matches=matches, mismatches=mismatches,
+                experiments=diagnostics(list(plans.values())),
                 sample_violations={i: e for i, e in errors.items() if i in references},
                 scored=len(scored), scored_violations={i: e for i, e in errors.items() if i not in references},
                 coverage=Counter("hold" if not p.amounts else "partial" if p.unallocated else "full"

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 
+from experiments.comparison import pooling_issue
 from measurement.engine import Measurement
 from models import EvidenceBundle
 from .contracts import Contract, Key, passes
@@ -28,16 +29,16 @@ def capacity_ceiling(units: int, count: int, spend: Fraction) -> Decimal:
     return Decimal((100 * units * spend) // count) / 100
 
 
-def candidates(b: EvidenceBundle, measurements: tuple[Measurement, ...], policy: Contract):
+def candidates(b: EvidenceBundle, measurements: tuple[Measurement, ...], policy: Contract, findings):
     grouped = defaultdict(list)
     for m in measurements:
         grouped[m.scope_id, m.ad_id].append(m)
     scopes = {s.scope_id: s for s in b.client.scopes}
     for key, rows in grouped.items():
-        yield _candidate(b, key, tuple(rows), scopes[key[0]], policy)
+        yield _candidate(b, key, tuple(rows), scopes[key[0]], policy, findings)
 
 
-def _candidate(b, key, rows, scope, policy):
+def _candidate(b, key, rows, scope, policy, findings):
     r = b.request
     first = rows[0]
     terms = first.terms
@@ -69,21 +70,21 @@ def _candidate(b, key, rows, scope, policy):
                 blocked.append("Require a separate live-mode audit proving zero misroutes")
     assignments = [x for x in b.client.comparisons if x.delivery_id in ids]
     sources.update(x.comparison_id for x in assignments)
-    # Combining split deliveries requires the same placement, arm and verified
-    # cohort. An ineligible refill can also invalidate the treatment's roster.
-    arms = {(x.comparison_id, x.arm_id) for x in assignments}
-    related = [x for x in b.client.comparisons if (x.comparison_id, x.arm_id) in arms]
-    if scope.eligible and (len(rows) > 1 or len(related) > 1):
-        evidence = " ".join(x.assignment_method.lower() for x in related)
-        if (len(arms) != 1 or {x.delivery_id for x in related} != ids or
-                not any(t in evidence for t in ("disjoint subjects", "passed deduplication")) or
-                len({m.secondary.inputs.get("window_days") for m in rows}) != 1):
-            review.append("Verify split-arm eligibility, deduplication and matching windows")
+    issue = pooling_issue(findings, ids)
+    if issue:
+        if scope.eligible:
+            review.append("Verify split-arm evidence. " + issue)
+        # Never construct even a provisional combined yield from overlapping rows.
+        return Candidate(key, rows, tuple(sorted(sources)), None, ceiling or Decimal(0),
+                         tuple(blocked + review + [issue]), tuple(review), None,
+                         terms.shared_ads, terms.shared_cap)
     if review:
         blocked.extend(review)
 
-    spend = sum(Fraction(m.primary.inputs["spend_usd"]) for m in rows)
-    count = sum(m.primary.inputs["qualifying_outcomes"] or 0 for m in rows)
+    pooled = next((arm for f in findings for arm in f.arms
+                   if arm.pooling == "pooled" and set(arm.deliveries) == ids), None)
+    spend = Fraction(pooled.spend if pooled else first.primary.inputs["spend_usd"])
+    count = pooled.outcomes if pooled else first.primary.inputs["qualifying_outcomes"] or 0
     merit = rate = None
     if combined:
         if terms.booking is not None or any(flag for flag in first.unresolved
@@ -111,10 +112,10 @@ def _candidate(b, key, rows, scope, policy):
         if terms.minimum_outcomes is not None and count < terms.minimum_outcomes:
             blocked.append(f"Need at least {terms.minimum_outcomes} confirmed outcomes")
 
-        if all(m.secondary.status == "confirmed" for m in rows):
-            adverse = sum(m.secondary.inputs["numerator"] for m in rows)
-            total = sum(m.secondary.inputs["denominator"] for m in rows)
-            rate = Fraction(100 * adverse, total)
+        if pooled:
+            rate = pooled.secondary_pct
+        elif first.secondary.status == "confirmed":
+            rate = first.secondary.value
         elif len(rows) == 1 and "worst_pct" in first.secondary.inputs:
             rate = first.secondary.inputs["worst_pct"]
         if rate is None:
