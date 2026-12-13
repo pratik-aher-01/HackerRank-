@@ -6,6 +6,8 @@ from time import perf_counter
 
 from allocation import allocate
 from evaluation.scored import audit
+from business import rules
+from evaluation.claims import claims
 from presentation import encode
 from vision.observations import USAGE
 from vision.providers import MODELS
@@ -58,6 +60,8 @@ class Reports:
     def __call__(self, b, trace, plan, gates, row, calls):
         key = plan.case_id
         errors = audit(self.archive.root,b,plan,gates,row)
+        if any(g.investigations for g in gates.values()):
+            raise ValueError("Live research requires separate usage review before offline reporting")
         prior = allocate(b)
         changed = prior.amounts != plan.amounts
         status = "FAIL" if errors else "REVIEW" if plan.review else "PASS"
@@ -84,6 +88,9 @@ class Reports:
         self.rows.append(f"| {key} | {status} | {b.request.as_of}, {len(trace.excluded)} excluded, "
                          f"{len(gates)} deliveries | {text.replace('|','/')} | {plan.unallocated} |")
         self.traces.append(encode(dict(case_id=key, retrieval=asdict(trace),
+            policy=asdict(rules(b, {k for d in plan.decisions for k in d.candidate.sources})),
+            claims=list(claims(b, plan, gates)),
+            provenance={did:[x.provenance for x in g.facts] for did,g in gates.items() if g.facts},
             visible=sorted(b.source_ids()), creative={k:asdict(v) for k,v in gates.items()},
             plan=asdict(plan), baseline_changed=changed, replayed_calls=calls,
             verdict=status, issues=errors, record_sha256=sha256(encode(row).encode()).hexdigest())))

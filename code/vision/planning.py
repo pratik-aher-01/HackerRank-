@@ -89,10 +89,9 @@ def _scripts(text):
 
 def _intent(q, controls, comparisons):
     experiment = any("verify the treatment" in x.changed_element.lower() for x in comparisons)
-    required = (experiment or any(cue in q for cue in ("placement approval requires",
-                "signed storefront artwork clearance", "check the address visible",
-                "decide what can go live today")) or any(cue in controls for cue in (
-                "signed trafficking handoff", "cross-check this unit", "only cleared render")))
+    from business import creative_clauses
+    required = experiment or any(creative_clauses(q)) or any(cue in controls for cue in (
+        "signed trafficking handoff", "cross-check this unit", "only cleared render"))
     advice = any(cue in q for cue in ("peer creative", "brief for one new", "draft creative question",
                  "separate test slot", "opening-shot", "cite the detail", "timestamp", "video experiment",
                  "booth cut", "model-check opening", "test that surfaces", "general guide",
@@ -165,7 +164,12 @@ def plan(root, bundle: EvidenceBundle) -> Plan:
             label = re.search(r"explicitly labeled ([^.]+)", current)
             anchor = (title or label)[1] if title or label else None
             crop = re.search(r"\btop (\d{1,2})%", current or q)
-            for src in sources(root, bundle, did, peer=peer):
+            try:
+                assets = sources(root, bundle, did, peer=peer)
+            except (OSError, ValueError):
+                gaps.append(f"{did}: unavailable or invalid media")
+                continue
+            for src in assets:
                 if src.asset.lower().endswith(".mp4"):
                     if not src.segments:
                         gaps.append(f"{did}: no served video interval")

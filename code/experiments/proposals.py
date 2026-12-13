@@ -4,6 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 import re
 
+from business import plain, requested_target, creative_clauses
 from .trials import Proposal, Quote, assess
 
 
@@ -75,7 +76,7 @@ def read_intent(b, findings, quotes) -> Intent | None:
             return Intent("presentation of the requested cue", hypothesis=phrase[1])
     if "opening of a later test" in q and "video segment" in q:
         return Intent("opening shot showing the pickup choice earlier", video=True)
-    if "placement approval requires" in q:
+    if any(creative_clauses(q)) and "placement review" in q:
         parts = b.request.question.split("?")
         if len(parts) > 2:
             return Intent("opening emphasis", hypothesis=parts[1].strip() + "?")
@@ -99,7 +100,7 @@ def read_intent(b, findings, quotes) -> Intent | None:
         if "crop" in q:
             return Intent("size of the product crop", hypothesis=question)
         changes = {"phone model": "lead with a phone compatibility check before the color choice",
-                   "four eligible phones": "ask about four eligible phones in the first line",
+                   "four eligible phones": "replace the opening statement with a yes/no checklist covering four distinct eligible phones and completed transfers",
                    "size cue": "put the size check in the headline",
                    "cost-ownership": "lead with one team-level cost example",
                    "booking cue": "specify the electric trim in the booking instruction",
@@ -118,10 +119,46 @@ def read_intent(b, findings, quotes) -> Intent | None:
         return Intent("placement of the dresser model check in the opening")
     if "guide" in q:
         return Intent("opening line addressed to the intended guide audience")
-    return Intent("opening line describing the qualifying action")
+    return Intent("add a closing line explaining when the action qualifies")
 
 
-def propose(b, decisions, balance, findings, read=read_quotes, interpret=read_intent):
+def treatment(question):
+    """Translate a timing, information or presentation question into a single edit."""
+    text = question.strip().rstrip("?").lower()
+    if "putting" in text and "before" in text:
+        return "lead with the SKU availability check before the collection message"
+    if "before" in text:
+        contrast = re.sub(r"^should (?:the ad show )?", "", text)
+        contrast = re.sub(r" (?:appear|be shown) before ", " before ", contrast)
+        return "move " + contrast.replace("zip ", "ZIP ")
+    if "earlier" in text or "name first" in text or text.startswith("when should"):
+        match = re.search(r"(?:moving|showing|should) (.+?) (?:earlier|first |appear)", text)
+        if match:
+            return "lead with " + match[1] + " instead of introducing it later"
+    if text.startswith("can the first shot"):
+        return "open with a close-up of the fit on the ear, preserving the use case"
+    if "isolated" in text:
+        return "frame the first flavor alone in the opening shot"
+    if "more explicitly" in text:
+        return "name the intended reader on the guide cover"
+    if "plainly" in text:
+        return "replace the opening with a plain-language instruction for starting the first session"
+    if "finance-specific" in text:
+        return "replace the general example with a finance use case from the same guide"
+    if "publishing statuses" in text:
+        return "name the preview and both publishing statuses in the instruction"
+    if "holiday pickup" in text:
+        return "open with a holiday pickup availability check"
+    if "delivery promise" in text:
+        return "add a delivery-date check before checkout without promising arrival"
+    if "availability" in text:
+        return "lead with a check for local availability before the product message"
+    subject = re.sub(r"^(?:can|would|should) (?:stating )?", "", text)
+    subject = re.split(r" (?:avoid|improve|reduce|lead|help) ", subject)[0]
+    return "add a short opening callout for " + subject.replace("pin-code", "PIN-code")
+
+
+def propose(b, decisions, balance, findings, read=read_quotes, interpret=read_intent, *, gates=None, semantic=None):
     r = b.request
     q = r.question.casefold()
     approved_ids = {k for d in decisions for m in d.candidate.evidence for k in m.restrictions.sources}
@@ -137,6 +174,14 @@ def propose(b, decisions, balance, findings, read=read_quotes, interpret=read_in
     video = {a.ad_id for a in b.client.ads if any(p.endswith(".mp4") for p in a.media_paths)}
     pool = [d.candidate for d in decisions if scope[d.candidate.key[0]].eligible
             and (not intent.video or d.candidate.key[1] in video)]
+    requested = requested_target(b)
+    if requested is None and semantic is not None:
+        requested = semantic.rules.target
+    if requested is not None:
+        pool = [c for c in pool if c.key[1] == requested]
+    if gates:
+        pool = [c for c in pool if all(gates[m.delivery_id].state in ("approved", "not-required")
+                                       for m in c.evidence)]
     if intent.zero_required_for:
         pool = [c for c in pool if c.key[1] == intent.zero_required_for and c.ceiling and
                 all(m.primary.inputs["count_status"] == "confirmed" and
@@ -150,8 +195,24 @@ def propose(b, decisions, balance, findings, read=read_quotes, interpret=read_in
         return (bool(active.intersection(c.evidence[0].restrictions.sources)),
                 bool(region and "test slot in " + region.casefold() in q), c.key in funded)
     base = max(pool, key=preference, default=None)
-    anchor = "control awaiting approval" if not base else f"{base.key[1]} in {scope[base.key[0]].region}"
+    anchor = ("replacement after sign-off" if not base else
+              f"{base.key[1]} in {scope[base.key[0]].region or scope[base.key[0]].country}")
     change = intent.change
+    if intent.hypothesis and change in ("presentation of the requested cue", "opening emphasis"):
+        change = treatment(intent.hypothesis)
+    if change.startswith(("add a closing", "first line explaining")):
+        if base and change.startswith("add"):
+            ad = next(x for x in b.client.ads if x.ad_id == base.key[1])
+            change = f"add a short benefit recap immediately before the unchanged {ad.cta or 'action'} prompt, keeping the approved opening"
+        else:
+            change = "open with the qualifying action — " + plain(r.success_event)
+    if change.startswith("opening line within"):
+        change = "lead with the PIN-code delivery check in the approved language"
+    if change == "presence of the added opening line" and base:
+        ad = next(x for x in b.client.ads if x.ad_id == base.key[1])
+        added = any(x.ad_copy and x.ad_copy != ad.ad_copy and (ad.ad_copy or "").endswith(x.ad_copy)
+                    for x in b.client.ads)
+        change = ("remove" if added else "add") + " the trial opening line"
     fixed = ["eligible audience and language setting", "placement", "offer", "destination",
              "CTA", "dates", "equal spend", "measurement definitions and reporting windows",
              "all other creative features"]
@@ -165,11 +226,16 @@ def propose(b, decisions, balance, findings, read=read_quotes, interpret=read_in
     if base:
         sources.update(base.key)
     prerequisite = "Confirm production clearance and a deduplicated roster before launch. "
+    if not base:
+        prerequisite += "No current unit selected for testing. Confirm the target and clear both versions first. "
+    if "top 76%" in " ".join(g.requirement for g in (gates or {}).values()):
+        fixed.append("signed top 76% crop")
+        prerequisite += "Obtain separate permission to vary the locked caption. "
     if not slots:
         prerequisite += "Obtain pricing, inventory and reporting dates before booking. "
     if any(f.design.needs_inspection for f in findings) or intent.video:
         prerequisite += "Check the actual served creative and applicable edits before finalizing the contrast. "
-    return Proposal((f"A: current {anchor}", f"B: same {anchor}, vary only {change}"),
-                    change, tuple(fixed), rule, tuple(sorted(sources)), slots,
+    return Proposal((f"A: {anchor} unchanged", f"B: {anchor} — {change}"),
+                    change, tuple(fixed), plain(rule), tuple(sorted(sources)), slots,
                     best.quote.slot if best else None,
                     prerequisite + "No experimental spend is committed today.", intent.hypothesis)

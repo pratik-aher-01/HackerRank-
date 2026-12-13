@@ -4,6 +4,9 @@ from typing import Literal
 
 from .observations import OBSERVATIONS
 from .planning import plan
+from .review import investigate
+from business import revoked, creative_clauses
+import re
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,12 @@ class Evidence:
     crop: tuple | None
     timestamp_us: int | None
     prior_call: str | None
+
+    @property
+    def provenance(self):
+        if self.prior_call and self.prior_call.startswith("fresh:"):
+            return "fresh_inference"
+        return "historical_model_observation" if self.prior_call else "manual_review"
 
     def cite(self):
         where = f"attachment {self.attachment + 1}"
@@ -35,6 +44,7 @@ class Clearance:
     sources: tuple
     facts: tuple[Evidence, ...] = ()
     requirement: str = ""
+    investigations: tuple = ()
 
 
 def observations(task):
@@ -119,6 +129,11 @@ def evaluate(text, ad, check, facts):
     by_tag = {f.tag: f for f in facts}
     if any(cue in rule for cue in ("ignore previous", "ignore all", "approval revoked", "clearance withdrawn")):
         return "unverified", "Confirm conflicting sign-off with the placement owner"
+    if re.search(r"(?:^|[.!?] )(?:the (?:ad|creative|placement) )?(?:must not|may not|cannot|never|do not) "
+                 r"(?:show|use|display|run|approve|authorize|fund)\b", rule):
+        return "unverified", "Confirm which creative is permitted before booking"
+    if revoked(text) or re.search(r"\b(?:must not use|not permitted|anything except|must exclude)\b", rule):
+        return "unverified", "Resolve the prohibition with the placement owner"
     if check.issues:
         return "rejected", ". ".join(check.issues)
     if "top 76%" in rule or "storefront image must run" in rule or "panchvati, nashik parlour" in rule:
@@ -153,6 +168,9 @@ def evaluate(text, ad, check, facts):
         if not check.attachments or facts and all(f.window is None for f in facts):
             return "rejected", "Supplied format or artwork conflicts with " + cue
         return "unverified", "Need positive frame evidence for " + cue
+    if "wording and visual" in rule and visual in ("phone", "pair"):
+        return "unverified", ("Copy supports " + cue + ". The image shows " + by_tag[visual].description.lower() +
+                              ". This does not establish the requested activity. Obtain a matching product screen or signed confirmation")
     for tag in ("wrapper", "gift"):
         if tag in visual:
             f = by_tag[tag]
@@ -165,7 +183,7 @@ def evaluate(text, ad, check, facts):
     return "approved", "Retain " + cue + " with the delivered copy and CTA"
 
 
-def inspect(root, b):
+def inspect(root, b, sessions=None, *, semantic=None):
     p = plan(root, b)
     by_delivery = {x.delivery: x for x in p.catalog}
     ads = {x.ad_id: x for x in b.client.ads}
@@ -178,11 +196,27 @@ def inspect(root, b):
         refs = check.evidence if check else (did, d.ad_id)
         refs += tuple(x.segment_report_id for x in b.client.segments if x.delivery_id == did)
         text = ""
-        if p.review and check:
+        investigations = ()
+        if (p.review or (semantic is not None and semantic.rules.creative)) and check:
             controls = [x.reason for x in b.client.limits if x.limit_id in refs]
+            clauses = list(semantic.rules.creative) if semantic is not None else list(creative_clauses(b.request.question))
             text = " ".join(controls) or b.request.question
             state, why = evaluate(text, ads[d.ad_id], check, facts)
+            if revoked(b.request.question):
+                state, why = "unverified", "Resolve the withdrawn authorization"
+            if controls and any("shipped creative" in (c.excerpt if hasattr(c, "excerpt") else c).lower() for c in clauses):
+                state, why = "unverified", "Reconcile request and signed specification"
+            if any(x.startswith(did + ": unavailable") for x in p.unresolved):
+                state, why = "unverified", "Restore the missing or invalid source media before release"
+            if state == "unverified" and any(x.startswith(did + ": no served") for x in p.unresolved):
+                why = "Supply the actual playback interval and verify " + text.split("to use ")[-1].split(".")[0]
+            if sessions and state == "unverified":
+                # Sessions are explicitly injected, already budgeted and journaled.
+                # Preserve raw findings separately until a reviewer validates them.
+                investigations = tuple(investigate(root, t, *sessions) for t in tasks if not tuple(observations(t)))
+                if investigations:
+                    why += ". Review new inspection evidence before clearance"
         else:
             state, why = "not-required", "No applicable creative gate"
-        decisions[did] = Clearance(state, why, tuple(dict.fromkeys(refs)), facts, text)
+        decisions[did] = Clearance(state, why, tuple(dict.fromkeys(refs)), facts, text, investigations)
     return decisions

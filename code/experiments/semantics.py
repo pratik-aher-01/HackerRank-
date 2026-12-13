@@ -62,7 +62,8 @@ def interpret(rows: tuple[ABComparison, ...]) -> Design:
         if re.search(r"\breplacements?\b|replaced|replenish\w*|audience expansion|unlinked|outside the roster", residual):
             concerns.add("Replacement or audience contamination")
         if re.search(r"failed|pending|still open|not (?:verified|deduplicated|disjoint|mutually exclusive)"
-                     r"|cannot (?:verify|confirm)|no cross.list|within each (?:batch|delivery) only", residual):
+                     r"|cannot (?:verify|confirm)|no cross.list|within each (?:batch|delivery) only"
+                     r"|rescind\w*|retract\w*|appear twice|audit withdrawn", residual):
             concerns.add("Roster or linkage check not established")
         if re.search(r"high.intent|only households that responded|self.selected", text):
             concerns.add("Selection into the treatment cohort")

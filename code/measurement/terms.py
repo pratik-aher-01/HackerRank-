@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Callable
 
+from business import shared as shared_clause, revoked
 from models import AdLimit, Delivery, EvidenceBundle
 
 
@@ -25,26 +26,26 @@ class Terms:
 Interpreter = Callable[[EvidenceBundle, Delivery, AdLimit | None], Terms]
 
 
-def interpret(bundle: EvidenceBundle, delivery: Delivery, limit: AdLimit | None) -> Terms:
+def interpret(bundle: EvidenceBundle, delivery: Delivery, limit: AdLimit | None, *, semantic=None) -> Terms:
     """Extract only explicit, dated terms. Leave ambiguous economics unpriced."""
     r = bundle.request
     q = r.question.lower()
     flags = []
     unit, fee = r.outcome_value_usd, r.incentive_cost_usd or Decimal(0)
     price = shared = audit = None
-    members = ()
-    if "shared cap" in q:
-        group = re.search(r"shared cap covers (ad_\d+) and (ad_\d+)", q)
-        history = re.findall(r"shared cap published and effective on ([\d-]+) (?:was|is) \$([\d.]*\d)", q)
-        active = [(day, Decimal(v)) for day, v in history if date.fromisoformat(day) <= r.as_of]
-        if group and active:
-            members = group.groups()
-            latest = max(day for day, _ in active)
-            values = {v for day, v in active if day == latest}
-            if len(values) == 1:
-                shared = values.pop()
-        if shared is None:
-            flags.append("Unresolved shared cap or membership")
+    clause, issues = shared_clause(bundle)
+    if semantic is not None:
+        if semantic.status in ("unresolved", "contradictory"):
+            flags.append(f"Resolve {semantic.status} semantic restriction")
+        elif semantic.rules.ceiling is not None and (clause is None or semantic.rules.ceiling.amount < clause.amount):
+            clause = semantic.rules.ceiling
+            issues = ()
+    flags.extend(issues)
+    members = clause.members if clause else ()
+    if clause:
+        shared = clause.amount
+    if limit and revoked(limit.reason):
+        flags.append("Resolve withdrawn authorization with the placement owner")
 
     minimum = re.search(r"at least (\d+) confirmed outcomes", q)
     if "unproven option" in q and not minimum:

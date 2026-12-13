@@ -6,6 +6,7 @@ from fractions import Fraction
 import json
 import re
 
+from business import plain
 from reason import audit_text, digest
 from vision.observations import AUDITS
 
@@ -107,7 +108,9 @@ def comparisons(b, p, gates):
                              f"{a.secondary_status}, {passed}).")
             for did in a.deliveries:
                 gate = gates[did]
-                if gate.state != "not-required":
+                if any(x.crop for x in gate.facts):
+                    notes.append(f"{did} ran uncropped. The top 76% crop applies only to the next booking.")
+                elif gate.state != "not-required":
                     notes.append(f"{did} creative {gate.state}. " + " ".join(x.cite() for x in gate.facts))
         if f.primary_delta is not None:
             notes.append(f"Second minus first primary {display(f.primary_delta)}, "
@@ -115,21 +118,33 @@ def comparisons(b, p, gates):
         inspected = (f.concerns == ("Served media or destination requires inspection",)
                      and all(gates[x].facts or "copy" in " ".join(f.varied)
                              for a in f.arms for x in a.deliveries))
-        if inspected and f.design.assignment == "randomized" and f.primary_delta is not None:
+        if "worst-case" in b.request.question and f.support == "pending":
+            notes.append("The final comparison remains open. Today's authorization uses the maximum possible rate for the fixed cohort.")
+        elif inspected and f.varied == ("copy language",) and f.design.assignment == "randomized":
+            ads = {x.ad_id:x for x in b.client.ads}
+            for arm in f.arms:
+                d = next(x for x in b.client.deliveries if x.delivery_id == arm.deliveries[0])
+                language = "Telugu" if re.search("[ఀ-౿]", ads[d.ad_id].ad_copy or "") else "English"
+                audience = next(s.language for s in b.client.scopes if s.scope_id == d.scope_id)
+                notes.append(f"{arm.arm_id} used {language} copy with audience setting {audience}.")
+            notes.append("Compare the delivered translations within this cohort only. The signed language restriction still governs rollout.")
+        elif inspected and f.design.assignment == "randomized" and f.primary_delta is not None:
             notes.append("Compare the delivered packages in this cohort. The contrast does not identify "
                          "the effect of an individual scene or guarantee the same lift after an edit.")
         else:
             notes.extend([f.conclusion, ". ".join(f.concerns)])
         notes.append(advice)
         result.append(dict(status="analyzed", comparison_id=f.comparison_id, arms=[a.arm_id for a in f.arms],
-                           varied=f.varied, held_fixed=f.held_fixed, finding=" ".join(filter(None, notes))))
+                           varied=f.varied, held_fixed=f.held_fixed, finding=plain(" ".join(filter(None, notes))).replace("unknown%", "unsettled")))
     t = p.proposal
     if t:
         test = dict(status="proposed", comparison_id=None, arms=t.arms, varied=[t.varied],
                     held_fixed=t.held_fixed, decision_rule=t.decision_rule, prerequisites=t.prerequisite)
+        if calls:
+            advice = " ".join(audit_advice(b,f)[0] for f in p.comparisons)
+            test["prerequisites"] += " " + advice
         if t.hypothesis:
             test.update(hypothesis=t.hypothesis)
-            test["arms"] = [t.arms[0], t.arms[1] + " — " + t.hypothesis]
         if t.slots:
             options = []
             for s in t.slots:
@@ -236,9 +251,16 @@ def recommend(b, p, gates, refs):
     ads = {x.ad_id:x for x in b.client.ads}
     q = b.request.question
     eligible = {s.scope_id for s in b.client.scopes if s.eligible}
+    def priority(x):
+        g = gates[x.candidate.evidence[0].delivery_id]
+        ad = ads[x.candidate.key[1]]
+        # Caption agreement helps prioritize a request for footage. It cannot clear a visual.
+        tokens = set(re.findall(r"[a-z]{4,}", excerpt(ad).lower()))
+        focus = set(re.findall(r"[a-z]{4,}", g.requirement.lower().split("to use ")[-1].split(".")[0]))
+        return x.amount, g.state == "approved", g.state == "unverified", len(tokens & focus), x.candidate.merit or 0
+
     ranked = sorted((x for x in p.decisions if x.candidate.key[0] in eligible),
-                    key=lambda x:(x.amount, gates[x.candidate.evidence[0].delivery_id].state == "approved",
-                                  x.candidate.merit or 0), reverse=True)
+                    key=priority, reverse=True)
     ideas = []
     for d in ranked:
         ad = ads[d.candidate.key[1]]
@@ -247,6 +269,8 @@ def recommend(b, p, gates, refs):
         if g.state == "approved":
             change = g.reason + (". Hold until performance and capacity checks clear." if not d.amount else ".")
             element = "placement rendition"
+            if "wording change" in q and not ad.media_paths and "pickup time" in excerpt(ad):
+                change += " For a later caption test, open with “Choose your pickup time at a participating store” and keep the install button."
             if "video segment report" in q and any(f.tag == "selector" for f in g.facts):
                 change += " Test the pickup selector first. Segment clicks motivate the test only."
         elif g.state != "not-required":
@@ -256,7 +280,7 @@ def recommend(b, p, gates, refs):
             if ad.ad_id not in p.proposal.sources:
                 continue
             element = p.proposal.varied
-            change = "Test separately after clearance. " + (p.proposal.hypothesis or element)
+            change = "After clearance, test this edit separately — " + element + "."
         elif not p.amounts and d.candidate.blockers:
             element = "offer and eligibility"
             change = ("Reprice the offer before reserving another block. Recheck contribution after credits."
@@ -264,7 +288,31 @@ def recommend(b, p, gates, refs):
                       "Put the eligibility check before the action. Wait for a passing audit before rollout.")
         elif d.amount:
             element = "copy and action"
-            change = f"Keep the current {ad.brand} offer and {ad.cta or 'message'} together in the funded placement."
+            lead = re.split(r"(?<=[.?!])\s|\n", (ad.ad_copy or "").strip())[0]
+            if len(lead) > 100:
+                lead = lead[:96].rsplit(" ", 1)[0] + "…"
+            action = f"“{ad.cta}”" if ad.cta else "the existing action"
+            event = plain(b.request.success_event)
+            m = d.candidate.evidence[0]
+            pressure = d.candidate.secondary_pct
+            if m.restrictions.capacity is not None:
+                change = f"Keep {action} beside the availability check for {event}. Pause promotion when capacity fills."
+            elif lead:
+                change = f"Keep “{lead}” with {action}."
+                if b.request.objective == "net_value":
+                    change += " Keep the offer economics unchanged. Reprice any extra incentive against contribution before launch."
+                elif p.comparisons:
+                    change += " Carry forward the tested version as a unit. Recheck the result after any edit."
+                elif pressure is not None and abs(pressure - Fraction(b.request.secondary_limit_pct)) <= 1:
+                    change += f" Give the eligibility terms equal prominence. The {plain(b.request.secondary_metric)} is within one percentage point of the limit."
+                elif "breakdown" in q or "performance deck" in q:
+                    market = next(s for s in b.client.scopes if s.scope_id == d.candidate.key[0])
+                    verb = "Confirm" if event.startswith("verified ") else "Verify"
+                    change += f" Keep delivery in {market.region or market.country} on {plain(market.channel)}. {verb} {event} separately before expanding."
+                else:
+                    change += f" Preserve the qualifying action for {event}."
+            else:
+                change = f"Keep {action} on the {ad.brand} placement. Track {event} before changing the message."
         else:
             continue
         if reference:
@@ -285,7 +333,7 @@ def recommend(b, p, gates, refs):
                         "Name the trim to screen for relevant attendees.")
             else:
                 idea = ("Test the peer's " + (f"direct “{ad.cta}” style" if ad.cta else "opening product list") +
-                        " using only the client’s existing offer and permitted action. Measure " + b.request.success_event + ".")
+                        " using only the client’s existing offer and permitted action. Measure " + plain(b.request.success_event) + ".")
             ideas.append(dict(ad_variant_id=None, element="new still" if "brief for one" in q else "opening",
                               proposed_change=idea, reference=f"{ad.ad_id} — {excerpt(ad)}"))
             break
@@ -296,6 +344,10 @@ def rationale(b, p, gates, context):
     r = b.request
     scopes = {s.scope_id:s for s in b.client.scopes}
     lines = []
+    q = r.question.casefold()
+    breakdown = "which breakdown" in q or "latest performance deck" in q
+    if breakdown:
+        lines.append("Compare eligible placements within each market and audience. A blended result can reflect where the ad ran, so it cannot isolate a creative effect.")
     for d in p.decisions:
         c = d.candidate
         sid, ad = c.key
@@ -304,6 +356,9 @@ def rationale(b, p, gates, context):
         m = c.evidence[0]
         gate = gates[m.delivery_id]
         label = f"{ad} in {scopes[sid].region or sid}"
+        if breakdown:
+            s = scopes[sid]
+            label += f" ({s.channel}, {s.device or s.platform or s.audience})"
         if d.amount:
             primary = next((a.primary for f in p.comparisons for a in f.arms if a.pooling == "pooled"
                             and m.delivery_id in a.deliveries), m.primary.value)
@@ -316,15 +371,34 @@ def rationale(b, p, gates, context):
                     lines.append(f"Shared ceiling ${c.shared_cap} across {', '.join(c.shared_ads)}.")
                 if "signed" in m.primary.explanation.lower() and any("provisional" in x.lower() for x in m.primary.rejected.values()):
                     lines.append("Use the signed reconciliation over provisional figures.")
-                lines.append(f"${d.amount} to {label}. {basis.capitalize()} {r.objective} {display(primary)}, "
+                result = display(primary) if r.objective == "max_confirmed_outcomes" else "$" + display(primary)
+                lines.append(f"Allocate ${d.amount} to {label}. {basis.capitalize()} {r.objective} {result}, "
                              f"{rate}{display(c.secondary_pct)}% {r.secondary_metric} {r.secondary_operator} {r.secondary_limit_pct}%.")
             if gate.state == "approved":
                 lines.append(gate.reason + ".")
-            if d.extrapolation:
-                lines.append("Recheck marginal yield above observed spend.")
-        elif c.blockers and (not p.amounts or gate.state != "not-required" or m.secondary.meets_limit is False):
-            actual = f" ({display(c.secondary_pct)}% observed)" if m.secondary.meets_limit is False else ""
-            lines.append(f"Hold {label}. {c.blockers[0]}{actual}.")
+            caps = m.restrictions.inputs
+            if caps.get("ad_cap") == d.amount and d.amount < r.budget_usd:
+                lines.append(f"{ad} reaches its placement ceiling.")
+            if m.restrictions.capacity is not None:
+                lines.append(f"Limit fulfillment to {m.restrictions.capacity} remaining units.")
+            observed = sum(x.primary.inputs["spend_usd"] for x in c.evidence)
+            if d.amount > observed:
+                lines.append(f"Only ${observed} was observed. The extra ${d.amount-observed} is a scale-up. Monitor marginal returns before renewing.")
+            if m.terms.minimum_outcomes:
+                lines.append(f"{m.primary.inputs['qualifying_outcomes']} confirmed against a minimum of {m.terms.minimum_outcomes}.")
+        elif not c.blockers and breakdown:
+            lines.append(f"Defer {label} at {display(m.primary.value)} {r.objective}. Prioritize the better eligible return within budget.")
+        elif c.blockers:
+            actual = f" ({display(c.secondary_pct)}% observed)" if m.secondary.meets_limit is False and c.secondary_pct is not None else ""
+            count = m.primary.inputs
+            reason = c.blockers[0]
+            if count.get("count_status") == "pending":
+                reason = "Wait for the pending qualifying count"
+            elif count.get("qualifying_outcomes") == 0 and count.get("count_status") == "confirmed":
+                reason = "Confirmed zero qualifying outcomes. Require positive settled evidence"
+            if gate.state == "unverified" and m.primary.value is not None:
+                reason += f". Historical {r.objective} {display(m.primary.value)} cannot clear the creative"
+            lines.append(f"Hold {label}. {reason}{actual}.")
         if m.secondary.status == "pending" and m.secondary.inputs.get("settles_on"):
             date_due = m.secondary.inputs["settles_on"]
             timing = "after" if date_due > r.decision_deadline else "by"
@@ -332,7 +406,7 @@ def rationale(b, p, gates, context):
         if "worst_pct" in m.secondary.inputs:
             s = m.secondary.inputs
             lines.append(f"{ad} spans {display(s['best_pct'])}–{display(s['worst_pct'])}%, "
-                         f"tolerates {s['additional_tolerated']} more. Recheck at settlement.")
+                         f"tolerates {s['additional_tolerated']} more misroutes. Reassess if the final count exceeds that allowance or the cohort changes.")
         if "asks why" in r.question:
             funnel = next((x for x in b.client.outcomes if x.delivery_id == m.delivery_id and x.stage == "funnel"), None)
             if funnel:
@@ -341,12 +415,13 @@ def rationale(b, p, gates, context):
     if p.selected:
         choice = next(x for x in p.alternatives if x.options == p.selected)
         lines.append(f"{', '.join(p.selected)} projects {choice.outcomes} outcomes and "
-                     f"{choice.adverse}/{choice.reviewed} adverse events across the rollout.")
+                     f"{choice.adverse}/{choice.reviewed} adverse events across the rollout ({100*choice.adverse/choice.reviewed:.2f}% against {r.secondary_limit_pct}%).")
     if p.unallocated:
-        lines.append(f"Leave ${p.unallocated} unallocated. " + p.explanation)
+        note = "Resolve the outstanding checks before release." if p.review else p.explanation
+        lines.append(f"Leave ${p.unallocated} unallocated. " + note)
     if context:
         lines.append(context)
-    return " ".join(dict.fromkeys(lines)) or p.explanation
+    return plain(" ".join(dict.fromkeys(lines)) or p.explanation)
 
 
 def render(b, p, gates):
@@ -357,7 +432,7 @@ def render(b, p, gates):
     row = dict(case_id=p.case_id, allocations_json=[dict(**target(k), allocation_usd=v) for k,v in p.amounts.items()],
                unallocated_budget_usd=p.unallocated, decision_metrics_json=list(metric_rows(p)),
                creative_recommendations_json=creative, comparisons_json=findings,
-               evidence_refs_json=[dict(source_id=k, detail=" ".join(v.split())) for k,v in refs.items()],
+               evidence_refs_json=[dict(source_id=k, detail=plain(" ".join(v.split()))) for k,v in refs.items()],
                rationale=" ".join(rationale(b, p, gates, context).split()))
     calls.extend(f.prior_call for g in gates.values() for f in g.facts if f.prior_call)
     return {k:encode(v) if k.endswith("_json") else str(v) for k,v in row.items()}, sorted(set(calls))

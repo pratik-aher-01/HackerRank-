@@ -10,6 +10,7 @@ from experiments.proposals import propose
 from experiments.semantics import Interpreter, interpret
 from experiments.trials import Proposal
 from measurement import measure
+from measurement.terms import interpret as interpret_terms
 from models import EvidenceBundle
 from .candidates import Candidate, candidates
 from .contracts import Contract, Key, Option, contract, passes
@@ -152,9 +153,9 @@ def _packages(b, policy, eligible, caps):
     return best, chosen, tuple(checks)
 
 
-def allocate(b: EvidenceBundle, reader: Interpreter = interpret, *, clearances=None) -> Plan:
-    policy = contract(b)
-    metrics = measure(b)
+def allocate(b: EvidenceBundle, reader: Interpreter = interpret, *, clearances=None, semantic=None) -> Plan:
+    policy = contract(b, semantic=semantic)
+    metrics = measure(b, (lambda b_, d_, l_: interpret_terms(b_, d_, l_, semantic=semantic)) if semantic is not None else interpret_terms)
     findings = analyze(b, metrics, reader)
     rows = tuple(candidates(b, metrics, policy, findings, clearances))
     eligible = [c for c in rows if not c.blockers]
@@ -224,4 +225,5 @@ def allocate(b: EvidenceBundle, reader: Interpreter = interpret, *, clearances=N
     else:
         explanation = "No further supported spend. " + _balance_note(b, rows, funded, caps)
     return Plan(b.request.case_id, method, tuple(decisions), balance, explanation,
-                review, selected, checks, policy.options, findings, propose(b, decisions, balance, findings))
+                review, selected, checks, policy.options, findings,
+                propose(b, decisions, balance, findings, gates=clearances, semantic=semantic))

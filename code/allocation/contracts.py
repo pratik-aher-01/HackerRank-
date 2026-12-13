@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 
+from business import revoked, rules
 from models import EvidenceBundle
 
 Key = tuple[str, str]  # scope, ad
@@ -74,8 +75,12 @@ def _package(b: EvidenceBundle) -> Contract:
                     Decimal(local[1]) if local else None)
 
 
-def contract(b: EvidenceBundle) -> Contract:
+def contract(b: EvidenceBundle, *, semantic=None) -> Contract:
     text = b.request.question.lower()
+    if revoked(text):
+        return Contract(review="Resolve contradictory authorization before releasing funds")
+    if semantic is not None and semantic.status in ("unresolved", "contradictory"):
+        return Contract(review=f"Resolve {semantic.status} semantic restriction before releasing funds")
     if "fixed booking options" in text or "combined projected" in text:
         try:
             return _package(b)
@@ -89,11 +94,7 @@ def contract(b: EvidenceBundle) -> Contract:
         return Contract("full_budget")
     # These conditions refer to the actual artwork/footage in the booked unit.
     # An attractive historical result cannot establish production clearance.
-    if (any(t in text for t in ("placement approval requires", "signed storefront artwork clearance",
-                               "check the address visible", "decide what can go live today"))
-            or any("only cleared render" in limit.reason.lower() or
-                   limit.reason.lower().startswith(("signed trafficking handoff",
-                                                    "cross-check this unit against"))
-                   for limit in b.client.limits)):
+    policy = semantic.rules if semantic is not None else rules(b, {x.limit_id for x in b.client.limits})
+    if policy.creative:
         return Contract(review="Verify the served creative against the current placement approval")
     return Contract()

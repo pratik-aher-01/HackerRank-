@@ -1,4 +1,5 @@
 """Check delivered fields, original records and cross-field identities outside the solver."""
+from business import plain
 from collections import Counter
 from decimal import Decimal
 from fractions import Fraction
@@ -8,7 +9,8 @@ import re
 
 from evaluation.allocation import verify_plan
 from evaluation.verify import verify
-from presentation import HEADER
+from presentation import HEADER, render
+from evaluation.claims import source_checks
 from vision.media import _path
 from vision.observations import OBSERVATIONS
 
@@ -222,11 +224,18 @@ def audit(root, b, p, gates, row):
     if proposed and p.proposal:
         x = proposed[0]
         if (x["comparison_id"] is not None or len(set(x["arms"]))!=2 or not x["held_fixed"]
-                or not x["varied"] or r.objective not in x["decision_rule"] or r.secondary_metric not in x["decision_rule"]):
+                or not x["varied"] or plain(r.objective) not in x["decision_rule"] or plain(r.secondary_metric) not in x["decision_rule"]):
             errors.append("incomplete proposal")
         for slot in p.proposal.slots:
             card = next((z for z in x.get("options",[x]) if z.get("slot")==slot.quote.slot), {})
             if (card.get("estimated_cost_usd")!=slot.cost or card.get("available_for_test_usd")!=p.unallocated
                     or card.get("fits_budget") is not slot.fits_budget or card.get("fits_deadline") is not slot.fits_deadline):
                 errors.append("incorrect test cost or timing")
+    errors.extend(source_checks(b, p, gates, fields, row["rationale"]))
+    # Serialization integrity is separate from source checks. A valid record ID
+    # alone cannot justify appended claims or changes to a supported template.
+    expected, _ = render(b, p, gates)
+    for key in ("rationale", "creative_recommendations_json", "comparisons_json", "evidence_refs_json"):
+        if row[key] != expected[key]:
+            errors.append("changed narrative in " + key)
     return sorted(set(errors))

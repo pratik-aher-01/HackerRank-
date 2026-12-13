@@ -9,11 +9,15 @@ from evaluation.report import Reports
 from presentation import HEADER, render
 from retrieval import Archive, retrieve_with_trace
 from retrieval.archive import DATASET
+from semantic import interpret_business
 from vision.eligibility import inspect
 
 
 class CampaignAgent:
-    def __init__(self, archive):
+    def __init__(self, archive, *, sessions=None, semantic_provider=None):
+        self.sessions = sessions
+        self.semantic_provider = semantic_provider
+        self.last_semantic = {}
         self.archive = archive
 
     def answer(self, case_id, observer=None):
@@ -22,8 +26,12 @@ class CampaignAgent:
             creative = self.archive.peer_creatives(b.request)
             trace.log("peer_creatives", case_id, [x.ad_id for x in creative])
             b = replace(b, peers=replace(b.peers, ads=creative))
-        gates = inspect(self.archive.root, b)
-        plan = allocate(b, clearances=gates)
+        semantic_result = interpret_business(
+            b, {x.limit_id for x in b.client.limits}, provider=self.semantic_provider
+        )
+        self.last_semantic[case_id] = semantic_result
+        gates = inspect(self.archive.root, b, self.sessions, semantic=semantic_result)
+        plan = allocate(b, clearances=gates, semantic=semantic_result)
         row, calls = render(b, plan, gates)
         if observer:
             observer(b, trace, plan, gates, row, calls)
