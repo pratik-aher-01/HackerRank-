@@ -67,7 +67,7 @@ OBSERVATIONS = {
         ('schedule', 'This week grid populated with shifts', 8900000, None),
     ),
     ("ec49adf55a0bb8fd3909f1a644a63b9ef5e7ff88ba9f06535c49ca80f28147a0", (1700, 5400), None): (
-        ('unpriced', 'Same phones. New plan. on blue, then handsets', 2333333, None),
+        ('unpriced', 'Same phones. New plan. on blue, then handsets. No price seen across 111 frames', 2333333, None),
     ),
     ("ec49adf55a0bb8fd3909f1a644a63b9ef5e7ff88ba9f06535c49ca80f28147a0", (7200, 11600), None): (
         ('price', 'Starting at $25/mo per line for 4 lines', 9400000, None),
@@ -108,7 +108,7 @@ OBSERVATIONS = {
         ('performer', 'Presenter in purple Postal Service booth', 840000, None),
     ),
     ("0f208dc3891e03ea92f3716ff3e1435044383fc7f8a93c04929cf004a8ba8824", (0, 1000), None): (
-        ('gift', 'Graphic with Send a free gift secretly to someone special and Search Cadbury Secret Santa', 520000, None),
+        ('gift', 'Near-silent graphic cut (decoded audio peak below 0.00001), Send a free gift secretly to someone special and Search Cadbury Secret Santa', 520000, None),
     ),
     ("662b7620fa7162aa9448c4ef9bd165ee6b99edd7f7bae5715f85ce963925a6dc", None, None): (
         ('general', 'API Platform Engineering cover without industry label', None, '65a81'),

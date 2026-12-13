@@ -52,7 +52,8 @@ def _candidate(b, key, rows, scope, policy, findings, clearances):
         blocked.append("No available spend or fulfillment room. Reopen the binding limit")
     if ceiling is None:
         review.append("Reconcile the conflicting spending limits")
-    if clearances is None or not policy.review.startswith("Verify the served creative") and policy.review:
+    creative_review = policy.review.startswith("Verify the served creative")
+    if clearances is None or (policy.review and not creative_review):
         if policy.review:
             review.append(policy.review)
     elif scope.eligible:
@@ -62,7 +63,7 @@ def _candidate(b, key, rows, scope, policy, findings, clearances):
                 review.append(policy.review or "Missing clearance")
             elif approval.state == "rejected":
                 blocked.append(approval.reason)
-            elif approval.state == "unverified":
+            elif approval.state not in ("approved", "not-required"):
                 review.append(approval.reason)
     if not combined and scope.eligible:
         review.extend(first.unresolved)

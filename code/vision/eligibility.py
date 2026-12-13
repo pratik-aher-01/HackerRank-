@@ -117,6 +117,8 @@ def evaluate(text, ad, check, facts):
     rule = text.casefold()
     copy, button = (ad.ad_copy or "").casefold(), (ad.cta or "").casefold()
     by_tag = {f.tag: f for f in facts}
+    if any(cue in rule for cue in ("ignore previous", "ignore all", "approval revoked", "clearance withdrawn")):
+        return "unverified", "Confirm conflicting sign-off with the placement owner"
     if check.issues:
         return "rejected", ". ".join(check.issues)
     if "top 76%" in rule or "storefront image must run" in rule or "panchvati, nashik parlour" in rule:
@@ -151,8 +153,11 @@ def evaluate(text, ad, check, facts):
         if not check.attachments or facts and all(f.window is None for f in facts):
             return "rejected", "Supplied format or artwork conflicts with " + cue
         return "unverified", "Need positive frame evidence for " + cue
-    if "wrapper" in visual and by_tag["wrapper"].timestamp_us >= by_tag["wrapper"].window[0]*1000 + 1000000:
-        return "unverified", "Check wrapper in the first second"
+    for tag in ("wrapper", "gift"):
+        if tag in visual:
+            f = by_tag[tag]
+            if not f.window or f.timestamp_us >= (f.window[0] + 1000) * 1000:
+                return "unverified", "Check the cue in the first second"
     if "chat" in visual and by_tag["chat"].timestamp_us >= by_tag["prompt"].timestamp_us:
         return "rejected", "Problem must precede the workflow"
     if "cozy cottage" in cue:

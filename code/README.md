@@ -1,30 +1,82 @@
-# Campaign evidence, allocation, experiments and the visual pilot
+# Campaign decision agent
 
-Phases 1 through 4 use Python 3.11 and the standard library. Run these commands from the checkout root with the supplied `dataset/` beside `code/`. This repository intentionally excludes kickoff inputs and private logs. For a fresh checkout, put the official dataset there separately and use an existing Python 3.11 interpreter or create an environment with `py -3.11 -m venv .venv`.
+## Reproduce the scored run
+
+Extract code.zip into a directory named `code` beside the unmodified kickoff `dataset` directory. Open a terminal in their parent directory. The ZIP contains the solution files directly at its root. The private implementation repository omits the kickoff data and generated reports.
+
+Use Python 3.11. The only third-party runtime dependencies are PyAV and Pillow, pinned in `requirements.txt`. An offline scored run needs neither network access nor keys after installation.
 
 ```powershell
+py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r code/requirements.txt
-.\.venv\Scripts\python.exe -B -m unittest discover -s code/tests -v
-.\.venv\Scripts\python.exe -B code/pilot.py
+```
+
+The single reproduction command is
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 code/solution.py
+```
+
+On Unix use the environment's bin/python in place of the Windows executable. Optional flags are `--dataset`, `--output` and `--reports`. The defaults write output.csv in the current directory and evaluation/evaluation.md, evaluation/usage_report.md and evaluation/traces/scored.jsonl under the solution directory. Reruns replace the reports. Elapsed time varies. Replaying the same inputs should yield identical CSV bytes.
+
+## Architecture
+
+```text
+CampaignAgent.answer(case_id)
+  -> read-only SQLite + briefs -> cutoff-filtered records
+     |-> report selection -> exact metrics -> assignment and pooling checks
+     |-> served media + signed rules -> delivery-level creative clearance
+  -> feasible candidates -> allocation -> separately priced trial
+  -> evidence, comparisons and recommendations -> eight output fields
+  -> independent checks and scored trace -> CSV and reports
+```
+
+The Python API in `solution.py` accepts an open Archive. The batch writer calls the API once per request. A failed check prevents replacement of the output. `main.py` is the earlier diagnostic CLI. Its `--plan` option shows the conservative baseline without visual clearance. Use the scored API for integrated decisions.
+
+## How visual and language evidence affect decisions
+
+The initial offline plan identified 71 distinct approval tasks. We inspected the actual stills and original video frames locally with Pillow and PyAV. The reviewed observation index in `vision/observations.py` stores descriptions keyed by full content digest, inspected interval and crop, with timestamps measured from the linked original. One visual observation can serve several questions. Facts include details from prior Gemini and NVIDIA calls rechecked against local pixels. Other entries were annotated during development from contact sheets, enlarged details or a denser timeline. For the unpriced phone window we reviewed all 111 frames. For the near-silent graphic we also checked decoded audio. This index contains factual features, never funding amounts or placement decisions. Scoring rehashes assets. It does not rerun the visual models.
+
+`vision/eligibility.py` joins these facts to each delivered attachment. Current instructions determine the required features, caption, action, ordering and crop. Unknown footage cannot clear a required scene. A sparse miss stays unverified. An approved unit can still fail the financial checks. The same footage supplies the cast introduction at 0.875876 seconds and the sharing screen at 9.926593 seconds in different windows. Only a matching placement can use each fact. The Amul crop removes the conflicting address. The full storefront remains a distinct observation.
+
+The optional `reason.py` uses the existing provider interface to interpret short signed clauses and disputed assignment descriptions. It accepts only complete enums tied to local source identifiers. Both providers returned usable audit suggestions for seven ambiguous experiments. They agreed on four risk labels. Disagreement triggers a request to reconcile rosters or match audiences. No model can declare an assignment safe, supply a price or approve spending. Both larger creative batches failed validation and were discarded. The current run uses the reviewed clause vocabulary and verified local facts. Novel language and previously unseen media require review.
+
+The offline path has no paid fallback. Optional research only uses local `GEMINI_API_KEY` or `NVIDIA_API_KEY`, `VISION_FREE_PROVIDER` set to gemini or nvidia and `VISION_REQUEST_LIMIT` set to a confirmed allowance. Default limit is zero. No .env is required. The semantic reviewer reserves at most two attempts per provider in a local journal before transmission. Never send records or images without permission. Earlier visual pilot and inspection commands are for diagnostics and may need local development caches for replay. External models are nondeterministic. The usage report separates historical calls, rejected attempts, reuse and fresh calls. Free access was confirmed for the original experiments only.
+
+## Verification and observed results
+
+- 111 automated tests passed. Tests exercise altered allocations, late reports, zero denominators, contradictory assignments, revoked clearance, changed attachment order, missing windows, invalid model references, bad timestamps and tampered CSV fields.
+- The API matched 37 of 37 worked allocations and balances and all 59 funded amounts. Primary numbers and both statuses matched 270 of 270. All 206 numeric secondary values and 64 secondary nulls matched. Primary citation agreement was 269 of 270. In case_01 we retained outcome-report_08 because it supports the measured result even though the worked citation list omits it.
+- All 171 paired requests changed visible evidence. Primary measurements changed in 162 pairs. Funded ad, region or amount changed in 161 pairs. A different report can leave a binding cap unchanged.
+- The earlier baseline funded USD 54,294. Adding clearance changed 59 requests and funded USD 62,334 of USD 70,136. There were 346 fully funded, 145 partial and 9 held requests. Across 135 deliveries requiring creative review, 65 were approved, 41 rejected and 29 unverified. These counts include multiple deliveries of the same placement.
+- The full run took 3.694 seconds including evaluation on the development machine. There were 96 completed comparisons and 145 proposals. Of 500 verdicts, 468 passed and 32 retain unresolved alternatives or evidence. Five review cases have no rollout. No implemented constraint or citation check failed. This is a consistency result. Hidden accuracy is unknown.
+
+`evaluation/scored.py` checks the actual serialized values against source-backed measurements and the plan. It also tests for a better one-cent exchange on simple divisible buys. The evaluator reuses the filtered records, interpreted terms and reviewed facts. It cannot prove every semantic interpretation, absence of every possible unsupported prose claim, external validity of a trial or global optimality under arbitrary new constraints. No causal effect is inferred from clicks. New footage without served times remains unverified. Missing proofs of distinct participants prevent pooling.
+
+## Diagnostic commands
+
+```powershell
+.\.venv\Scripts\python.exe -B -m unittest discover -s code/tests
 .\.venv\Scripts\python.exe -B code/benchmark.py
-.\.venv\Scripts\python.exe -B code/main.py case_164
 .\.venv\Scripts\python.exe -B code/main.py case_164 --trace
 .\.venv\Scripts\python.exe -B code/main.py case_323 --metrics
 .\.venv\Scripts\python.exe -B code/main.py case_293 --plan
+.\.venv\Scripts\python.exe -B code/creative_review.py --case case_216
+.\.venv\Scripts\python.exe -B code/pilot.py
 ```
 
-Use `python3` in place of the Windows executable on Linux or macOS. The inspection CLI writes JSON to stdout. Dates use ISO format and decimals are strings to retain their precision. No command generates a submission.
+The benchmark measures the earlier deterministic solver. The release tests also compare the integrated API to all worked plans. Worked answers and pilot reference labels are isolated in evaluation modules.
 
 ## Data flow
 
-- `models.py` defines immutable request, brief, source and bundle records. Missing rows appear as empty collections. A zero is a measured value. A null count with an expected settlement remains pending even after that date until a separate published result supplies a value. A missing count without a settlement date is unavailable. Snapshot status describes the reported field only. Phase 2 must still check measurement definitions and full observation windows.
+- `models.py` defines immutable request, brief, source and bundle records. Missing rows appear as empty collections. A zero is a measured value. A null count with an expected settlement remains pending even after that date until a separate published result supplies a value. A missing count without a settlement date is unavailable. Snapshot status describes the reported field only. The measurement engine checks measurement definitions and full observation windows.
 - `retrieval/archive.py` opens eight read-only SQLite files and reads requests and briefs. Its raw getters can return future records. Keep the raw archive inside retrieval. The shared catalog and briefs are cached by ID.
 - `retrieval/evidence.py` builds a decision bundle with `build_evidence_bundle(archive, case_id)`. Use `retrieve_with_trace` for evaluation. Only the bundle should reach decision logic. The trace records tool inputs, considered IDs, missing information and exclusions. Comparison assignments use the composite comparison, arm and delivery key.
 - The cutoff includes the request date. A limit must be both published and effective by then. The decision deadline does not extend the evidence window. All visible snapshots remain separate. A published earlier record can later be superseded. Ineligible scopes remain available for explaining rejected options. The scope reason describes the supplied flag or zero cap without inferring the client's motivation.
 - Peer records require a matching campaign and a scope without a client case. Explicit delivery references narrow the lookup. Otherwise a named brand in the request selects candidate peer records. A matching brand alone does not establish comparability.
 - `evaluation/reference.py` reads worked plans only for offline checks. It validates cited IDs against visible sources, observed client placements, scope budgets and single applicable ad caps. It does not verify prose, select competing limit versions or score predictions. `PlanFacts` exposes order-independent decision fields and numeric values.
 - `evaluation/pairs.py` groups scored rows by every input field except the case ID. It compares multisets of visible records with local IDs removed, preserving ad IDs and placement relationships. Different evidence does not imply different allocations.
-- `benchmark.py` times opening the archive and retrieving all bundles with traces separately. Sample validation and pair comparison run outside the retrieval timer. The scored evaluator and usage reports remain for later phases.
+- `benchmark.py` times opening the archive and retrieving all bundles with traces separately. Sample validation and pair comparison run outside the retrieval timer.
 
 ## Measurement and verification
 
@@ -38,7 +90,7 @@ Use `python3` in place of the Windows executable on Linux or macOS. The inspecti
 
 ## Allocation diagnostics
 
-`allocation.allocate(bundle)` returns one internal plan with the funding or rejection reasons for every placement. The evidence on each candidate includes the delivery measurements, approval IDs and applicable ceilings. The CLI prints the complete plan in JSON. Only use the evaluation modules for offline checks.
+`allocation.allocate(bundle)` returns one internal plan with the funding or rejection reasons for every placement. The evidence on each candidate includes the delivery measurements, approval IDs and applicable ceilings. The CLI prints the complete plan in JSON. The release evaluator runs alongside the agent.
 
 - `contracts.py` reads the supported signed quote formats. A combined option names every indivisible line and its projected qualifying and review counts. Two options sharing a placement cannot be bought together. A change in the local or account-wide limit changes the feasible options without changing the solver.
 - `candidates.py` separates historical merit from eligibility. Split deliveries can be pooled only on a supported common assignment with matching review windows. The rate uses sums of underlying counts. Missing evidence or unresolved production clearance can block a placement even when the historical cost is low.
@@ -60,60 +112,3 @@ The local language reader recognizes limited wording and can miss paraphrases. P
 `evaluation/experiments.py` checks membership, cited records, metric identities, contrasts, eligible leaders and quote feasibility without calling the comparison or trial calculators. The verifier shares interpretation inputs, so a mistaken interpretation can survive verification. The benchmark combines both dataset splits for experiment diagnostics and reports sample agreement separately.
 
 For a buy above historical spend without a local dollar cap, the scale check reports the excess and the next eligible alternative. The break-even ratio is the alternative's historical yield divided by the selected placement's yield. If marginal yield falls below that fraction of the selected placement's historical yield, re-evaluate the next dollar. This assumes the alternative holds its own observed yield.
-
-## Phase 5A visual pilot
-
-The offline command above checks 13 manually inspected samples across six groups without sending data. PyAV supplies FFmpeg decoding and Pillow preserves original pixels when cropping. Neither library is needed for the Phase 1–4 decision engine. The pilot has no path into allocation.
-
-- `vision/media.py` joins a filtered delivery to the ordered attachments in its catalog entry. A video requires segment evidence. Adjacent segments can be inspected continuously, gaps cannot. The frame at or after a requested time must start inside the same half-open window. Each citation keeps original PTS and time base, microseconds rounded only for display and protocol, segment IDs and source hash. A crop uses original pixel coordinates with exclusive right and bottom edges. Missing target text on one frame says nothing about the rest of the video.
-- `vision/evidence.py` asks fixed visual questions. Only the selected pixels, controlled task instructions, sample indices and timestamps are sent. The model cannot call tools. Its transcription remains untrusted data. The parser rejects extra fields, reordered or missing samples, and invented timestamps. An observation can be uncertain. A matched timestamp alone cannot validate what is visible.
-- `evaluation/visual_pilot.py` defines the inspection inputs. `evaluation/visual_reference.py` holds separate visual inspection notes for scoring only. The pilot checks title overlays in two served windows, guide editions, a bilingual sign, a postal code before and after a proposed crop, a price with its line requirement and three carousel cards. The crop is a hypothetical edit. The reference is a small review set without independent human adjudication.
-- The factual score counts one target transcription or absence check and one main object per validated sample. Matching ignores case, whitespace and trailing periods or colons. A positive transcription or object that disagrees with the reference counts as unsupported for this diagnostic. This strict comparison can penalize valid variants. Grounding requires the reference text or absence at the correct original frame. Report valid live response groups over attempted groups separately from accuracy. Rejections, skipped groups and missing usage have no invented scores. Cached results contribute to factual checks only. Total tokens come from the provider and can include reasoning.
-
-An exploratory Windows en-US OCR pass on the 13 original PNG inputs recovered four of the nine positive targets as exact case-insensitive substrings after whitespace normalization. It missed both video titles, the bilingual sign, the postal code and the price. Negative samples were excluded because untargeted OCR cannot establish absence. This local check is separate from the provider benchmark and requires no runtime OCR dependency.
-
-### Optional free pilot
-
-Use local environment variables or a private UTF-8 `code/.env` following `code/.env.example`. The loader looks up only the four pilot settings, first in the process environment, then in `code/.env`, then in the repository root `.env`. An explicitly empty setting overrides lower-priority files. Quoted values, full-line comments and whitespace-separated inline comments are supported. The loader never executes shell syntax, expands references or exports secrets. Keep the template empty of keys and exclude local files from any submission archive.
-
-Confirm free access, remaining quota, provider data terms and disabled billing for the selected account before enabling requests. The program cannot inspect your billing settings. Leave the limit at zero if unsure. Do not paste keys into shell commands or traces.
-
-1. For Google, provide `GEMINI_API_KEY`, set `VISION_FREE_PROVIDER=gemini` and start with `VISION_REQUEST_LIMIT=1`. Run `python code/pilot.py --provider gemini --probe`.
-2. For NVIDIA, provide `NVIDIA_API_KEY`, set `VISION_FREE_PROVIDER=nvidia` and start with the same one-request limit. Run `python code/pilot.py --provider nvidia --probe`.
-3. Recheck remaining quota before increasing the per-invocation cap. Six groups require at most six live attempts in a run. Successful groups are reused from `.vision-cache/`. The cap resets on a new invocation. Zero permits cached reads only. The CLI uses no retries, spaces live groups by ten seconds and stops live requests after a failure. The adapter allows at most two optional retries on selected gateway errors, each charged against the cap. Rate limits and ambiguous timeouts stop the run. No fallback model or paid route is configured.
-
-Each probe uses one uncached guide crop, checks the full response contract, reports usage and discards its temporary cache. Omit `--probe` to benchmark the six groups. A local configuration rejection consumes no request. The CLI reports fixed error categories for authentication, quota, model access, request format, transport, response safety and validation. It never prints request headers, raw server errors or generated text. Failed groups produce a nonzero exit code. Skipped groups are excluded from accuracy and live usage. NVIDIA receives additional JSON wrapper instructions because the endpoint uses prompted JSON. Both providers must pass identical field and timestamp checks.
-
-Use the same frames for both providers first. Optional `--native` also sends a silent MP4 of the relevant continuous served interval for context. The provider must still return observations for the exact local frames. This mode has a distinct cache key. Audio and independent event localization are outside this pilot.
-
-The cache includes the model ID, prompt and schema, extraction version, file and pixel hashes, delivery, attachment, played segments, timestamps, region and optional clip hash. Only validated observations and usage are stored, never placement approval. Keep this local cache outside submission archives. Model aliases can change upstream, so invalidate the cache before comparing new provider revisions.
-
-The [Gemini model card](https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash) and [pricing](https://ai.google.dev/gemini-api/docs/pricing) identify the Flash candidate. [NVIDIA's original 12B endpoint](https://build.nvidia.com/nvidia/nemotron-nano-12b-v2-vl/build) is deprecated. The separate [Nano Omni candidate](https://build.nvidia.com/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning/build) uses prompted JSON with local validation. These catalog entries do not establish account access or measured model quality.
-
-## Phase 5B creative inspection
-
-Run these commands from the repository root with the project environment. All three are offline.
-
-```powershell
-python code/creative_review.py
-python code/creative_review.py --case case_216
-python code/creative_review.py --replay
-```
-
-The first command plans every scored request without making model calls. The second shows the catalog checks, evidence IDs and inspection tasks for one request. Replay reads local validation results only. A clean checkout will have no cached experiment results.
-
-**Planning.** `vision/planning.py` uses the filtered delivery, eligible scope, selected limit IDs from measurement, request and experiment notes. It reads the catalog before scheduling media. Script, CTA, attachment count and documented playback span can answer some questions locally. A Latin script alone cannot identify English. A confirmed structural conflict such as a gallery in a single-image placement is marked contradicted. Text routing is heuristic. A missing task does not grant clearance.
-
-The dry run counts requests with a catalog check as creative-dependent, including copy comparisons. Visual tasks are counted per delivery, attachment, crop, window and set of questions. The cold-cache estimate groups equivalent tasks across placements. It assumes one call each, 50 seconds per call and serial execution. The refinement estimate adds at most one targeted follow-up per distinct task. Neither estimate includes retry delays, local decoding, independent verification, service outages or quota waits.
-
-**Observation.** `vision/inspection.py` sends only controlled questions and local pixels. A still or restricted crop travels alone. A video request contains frames from one continuous played interval. The first search samples three equal time bins. A second pass can inspect gaps or edges. Still refinement uses a native-pixel subregion, never expanding outside a restricted crop. The model indexes frames without seeing their timestamps. The decoder supplies the original PTS and time base. Unobserved moments remain unknown.
-
-The local SQLite journal under `.vision-cache/` keeps validated visual facts and usage. The identity includes asset and pixel hashes, exact sample locations and window, crop, question set, method, extraction version, model and prompt. The case, business rule and expected title are omitted deliberately. A cache hit binds the same raw facts to the new task and reevaluates its interpretation. A model alias may change upstream. Invalidate old observations before comparing model revisions.
-
-**Interpretation.** `vision/review.py` reports observed, insufficient or uncertain evidence. Observed means that a model supplied a claim with a location. It does not certify the claim or establish that separately reported features occurred simultaneously. Different claims about the same pixels remain uncertain. An optional, independently budgeted NVIDIA session can investigate unresolved evidence. It cannot override disagreement or substitute automatically for a failed Gemini service. No inspection changes a budget.
-
-**Optional live inspection.** After confirming free access and available quota, set the Gemini selection and a small cap as described above. Run `python code/creative_review.py --case case_216 --job review-1`. The job name is a local accounting label. Reuse it on restart. A new name starts a new budget. A zero cap permits only cached work. The program records an attempt before contacting the provider. An interrupted request remains charged against the cap. Repeating the job reuses completed observations. The optional `--retry` permits one delayed retry on a gateway error, charged to that same cap. Throttling and ambiguous timeouts stop further live requests. Protect the journal like other local diagnostics and leave it out of submissions.
-
-**Validation.** `evaluation/isolation.py` compares the cached grouped postal questions with separate requests for the restricted crop and the original. `evaluation/event_search.py` searches both served windows without expected titles or preselected witness timestamps. It scores returned claims against separately reviewed positive intervals. Finding a witness inside an interval cannot establish exact onset, offset or full-window absence. These small tests measure different tasks from the Phase 5A fixed-frame benchmark.
-
-Use a separate checkout for upstream updates. The official repository and this private implementation have unrelated Git histories. Merging the official branch would import the supplied data into project history.

@@ -3,9 +3,9 @@ import argparse
 import csv
 from dataclasses import replace
 from pathlib import Path
-from time import perf_counter
 
 from allocation import allocate
+from evaluation.report import Reports
 from presentation import HEADER, render
 from retrieval import Archive, retrieve_with_trace
 from retrieval.archive import DATASET
@@ -38,6 +38,8 @@ def generate(archive, output, observer=None):
         writer.writeheader()
         for key in archive.scored:
             writer.writerow(agent.answer(key, observer))
+    if isinstance(observer, Reports):
+        observer.validate()
     temporary.replace(output)
 
 
@@ -45,8 +47,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DATASET)
     parser.add_argument("--output", type=Path, default=Path("output.csv"))
+    parser.add_argument("--reports", type=Path, default=Path(__file__).parent / "evaluation")
     args = parser.parse_args()
-    start = perf_counter()
     with Archive(args.dataset) as db:
-        generate(db, args.output)
-        print(len(db.scored), "requests in", round(perf_counter()-start, 2), "seconds")
+        reports = Reports(db)
+        generate(db, args.output, reports)
+        reports.save(args.reports, args.output)

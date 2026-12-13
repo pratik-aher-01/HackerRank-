@@ -171,7 +171,7 @@ def benchmark_note(b, refs):
     for x in (past, now):
         d = deliveries[x.delivery_id]
         s = scopes[d.scope_id]
-        refs[x.report_id] = f"{x.count} {x.event}. {x.measurement_definition}"
+        refs[x.report_id] = f"{x.delivery_id} {x.count} {x.event}. {x.measurement_definition}"
         refs[d.delivery_id] = f"{d.ad_id} in {s.region}, {s.channel}, {d.impressions} impressions, ${d.spend_usd}."
         refs[s.scope_id] = f"{s.audience}, {s.channel}, {s.language}. {s.eligibility_reason}"
         dates = re.findall(r"\d{4}-\d\d-\d\d", x.measurement_definition)
@@ -220,6 +220,8 @@ def references(b, p, gates):
             refs[x.ad_id] = f"Copy or action “{excerpt(x)}”. CTA {x.cta or 'unspecified'}."
     for d in b.client.deliveries:
         g = gates[d.delivery_id]
+        if g.state == "not-required" and g.facts:
+            refs[d.delivery_id] += " " + " ".join(f.cite() for f in g.facts)
         if g.state != "not-required":
             refs[d.delivery_id] += f" Creative {g.state}. {g.reason}. " + " ".join(f.cite() for f in g.facts)
     for x in b.client.segments:
@@ -255,6 +257,11 @@ def recommend(b, p, gates, refs):
                 continue
             element = p.proposal.varied
             change = "Test separately after clearance. " + (p.proposal.hypothesis or element)
+        elif not p.amounts and d.candidate.blockers:
+            element = "offer and eligibility"
+            change = ("Reprice the offer before reserving another block. Recheck contribution after credits."
+                      if b.request.objective == "net_value" else
+                      "Put the eligibility check before the action. Wait for a passing audit before rollout.")
         elif d.amount:
             element = "copy and action"
             change = f"Keep the current {ad.brand} offer and {ad.cta or 'message'} together in the funded placement."
@@ -307,7 +314,7 @@ def rationale(b, p, gates, context):
                 rate = "worst-case " if "worst_pct" in m.secondary.inputs else ""
                 if c.shared_cap is not None:
                     lines.append(f"Shared ceiling ${c.shared_cap} across {', '.join(c.shared_ads)}.")
-                if "signed" in m.primary.explanation.lower():
+                if "signed" in m.primary.explanation.lower() and any("provisional" in x.lower() for x in m.primary.rejected.values()):
                     lines.append("Use the signed reconciliation over provisional figures.")
                 lines.append(f"${d.amount} to {label}. {basis.capitalize()} {r.objective} {display(primary)}, "
                              f"{rate}{display(c.secondary_pct)}% {r.secondary_metric} {r.secondary_operator} {r.secondary_limit_pct}%.")
@@ -317,7 +324,11 @@ def rationale(b, p, gates, context):
                 lines.append("Recheck marginal yield above observed spend.")
         elif c.blockers and (not p.amounts or gate.state != "not-required" or m.secondary.meets_limit is False):
             actual = f" ({display(c.secondary_pct)}% observed)" if m.secondary.meets_limit is False else ""
-            lines.append(f"Hold {ad}. {c.blockers[0]}{actual}.")
+            lines.append(f"Hold {label}. {c.blockers[0]}{actual}.")
+        if m.secondary.status == "pending" and m.secondary.inputs.get("settles_on"):
+            date_due = m.secondary.inputs["settles_on"]
+            timing = "after" if date_due > r.decision_deadline else "by"
+            lines.append(f"{ad} review expected {date_due}, {timing} the {r.decision_deadline} deadline.")
         if "worst_pct" in m.secondary.inputs:
             s = m.secondary.inputs
             lines.append(f"{ad} spans {display(s['best_pct'])}–{display(s['worst_pct'])}%, "
