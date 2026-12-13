@@ -1,135 +1,172 @@
 # Campaign decision agent
 
-## Reproduce the scored run
+**HackerRank Orchestrate · December 2026**  
+Python 3.11 · SQLite · PyAV · Pillow
 
-Extract code.zip into a directory named `code` beside the unmodified kickoff `dataset` directory. Open a terminal in their parent directory. The ZIP contains the solution files directly at its root. The private implementation repository omits the kickoff data and generated reports.
+Which ad should get the next dollar? In the Los Angeles pickup campaign, the approved ad had an 8.91% cancellation rate against an 8% limit. The other local ad passed the limit but showed the wrong product. The agent left all $135 unallocated.
 
-Use Python 3.11. The only third-party runtime dependencies are PyAV and Pillow, pinned in `requirements.txt`. An offline scored run needs neither network access nor keys after installation.
+This project makes that decision for 500 requests across 30 campaigns. Each answer includes the placements to fund, money to hold back, the evidence behind both choices and a follow-up test when the client asks for one.
+
+[Run the agent](#quick-start) · [Follow one decision](#follow-one-decision) · [Architecture](#architecture) · [Evaluation](#evaluation) · [Reproduce the checks](#reproduce-the-checks)
+
+## Quick start
+
+Extract `code.zip` into **code/** beside the original **dataset/** folder. The archive contains `solution.py` at its root. From a source checkout, supply the same unmodified kickoff dataset. The request CSV alone is insufficient because the agent also reads briefs, eight SQLite databases and local media.
+
+Run all commands from the parent of `code/` and `dataset/`. Install the two pinned dependencies once. The scored run works offline without API keys.
+
+**Windows PowerShell**
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r code/requirements.txt
-```
-
-The single reproduction command is
-
-```powershell
 .\.venv\Scripts\python.exe -B -X utf8 code/solution.py
 ```
 
-On Unix use the environment's bin/python in place of the Windows executable. Optional flags are `--dataset`, `--output` and `--reports`. The defaults write output.csv in the current directory and evaluation/evaluation.md, evaluation/usage_report.md and evaluation/traces/scored.jsonl under the solution directory. Reruns replace the reports. Elapsed time varies. Replaying the same inputs should yield identical CSV bytes.
+**macOS or Linux**
+
+```bash
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r code/requirements.txt
+.venv/bin/python -B -X utf8 code/solution.py
+```
+
+**One-command reproduction** with the environment active
+
+```bash
+python -B -X utf8 code/solution.py
+```
+
+This replaces `output.csv` in the current directory and writes the reports below. To keep the original files untouched, run `python -B -X utf8 code/solution.py --dataset dataset --output replay.csv --reports replay_reports` instead.
+
+| Output | What to inspect |
+| --- | --- |
+| `output.csv` | One row per scored request, eight columns, UTF-8 and LF line endings |
+| `code/evaluation/evaluation.md` | One verdict per case, the checks behind it and any unresolved decisions |
+| `code/evaluation/traces/scored.jsonl` | Retrieved and excluded records, constraints, creative evidence, claims and a digest of each row |
+| `code/evaluation/usage_report.md` | CSV hash, fresh model usage and the cost of acquiring reused observations |
+
+## Follow one decision
+
+With the environment active, run this command to inspect Samsung's California renewal.
+
+```bash
+python -B -X utf8 code/cli.py analyze case_216 --trace
+```
+
+The client wants the cheapest retained Fold8 order, a return rate of at most 10% and a visible “Samsung presents” opening. Two California ads point to the same video file. The placement determines which part a viewer saw.
+
+![Two edits from one video. The approved opening appears at 0.876 seconds in the first edit. The other edit starts at 7.8 seconds.](docs/playback.svg)
+
+| Placement | Historical cost per order | Return rate | Decision |
+| --- | ---: | ---: | --- |
+| `ad_195` · California | $775.44 / 93 = $8.34 | 28 / 427 = 6.56% | Fund $160. The opening is visible inside the served window. |
+| `ad_194` · California | $775.44 / 69 = $11.24 | 40 / 536 = 7.46% | Hold. The required opening remains unverified. |
+| `ad_45` · Texas | $898.47 / 162 = $5.55 | 72 / 927 = 7.77% | Exclude. Texas falls outside the eligible market. |
+
+To check the answer, start with `ad-limit_783` and `ad-limit_784`, then compare `delivery_2083` with `delivery_2084`. The first edit cost $2.90 less per retained order in this cohort. The two playback windows show different material, so this result cannot isolate the effect of a single scene.
+
+A reviewer can still flag an unresolved alternative while funding a verified placement. This is why a case can show both **$160 funded** and **REVIEW**.
 
 ## Architecture
 
+![Request and evidence feed business rules, creative review and measurement. Allocation and rendering precede the audit and release of results.](docs/architecture.svg)
+
+The diagram groups responsibilities. In the implementation, [CampaignAgent.answer](solution.py) accepts a case ID and returns one CSV-ready record. The batch runner supplies a [report observer](evaluation/report.py) that audits each answer before the temporary CSV replaces the destination. Calling `answer()` alone returns a row without running the batch observer.
+
+| Stage | Decision and implementation |
+| --- | --- |
+| Retrieve | [Retrieval](retrieval/evidence.py) builds a case-specific bundle. Reports must be published by `as_of`. Limits must also be effective. A later decision deadline never extends the cutoff. |
+| Interpret | [Business rules](business.py) and [semantic interpretation](semantic.py) resolve shared limits, creative requirements and experiment targets. A new ceiling needs supporting text, amount, date and applicable ads. |
+| Check the creative | [Eligibility](vision/eligibility.py) matches the delivered attachment, crop, caption and playback window to the applicable approval. Missing a cue in sparse frames leaves it unverified. |
+| Measure | [Report selection](measurement/selection.py) reconciles definitions, corrections and reporting windows. [Measurements](measurement/engine.py) retain the counts behind each rate. A confirmed zero differs from a pending or unavailable result. |
+| Allocate | [Allocation](allocation/engine.py) compares feasible placements, applies shared caps and capacity, and records why money was withheld. Creative approval cannot override a financial limit. |
+| Explain and check | [Presentation](presentation.py) renders claims and citations. [Audit](evaluation/scored.py) checks the row against the plan and its sources. |
+
+### Why the optimizer sometimes enumerates options
+
+For divisible spend with nested caps, the engine ranks eligible placements by outcome yield or net contribution per dollar. Overlapping caps can make a locally attractive choice block two better purchases. The solver tries alternative fill orders for these small cases and enumerates compatible fixed packages.
+
+In `case_54`, $71 buys seven projected outcomes and $150 buys eleven. Only one booking can be purchased. The cheaper option wins on efficiency. The larger one wins on the client's objective of total volume. Historical yields are estimates, and returns can decline as spend increases.
+
+### How comparisons influence a plan
+
+[Experiment analysis](experiments/comparison.py) checks assignment, audience overlap and reporting windows before combining deliveries. When pooling is supported, it sums counts and spend before calculating rates. An overlapping or unverified roster can block pooling.
+
+A randomized comparison with one isolated change can support a claim about that element. Several simultaneous edits support at most a comparison of the delivered ads. Observational or pending results limit what we can conclude. [Proposals](experiments/proposals.py) identify the requested variant, the single change and the conditions for switching. Future test costs stay separate from today's rollout.
+
+### Where AI contributes
+
+**Scored mode.** The batch entry point constructs the agent without live providers. It reuses [reviewed visual facts](vision/observations.py) from local inspection and prior model calls. Media identity, crop and playback bounds determine which facts apply. The agent evaluates eligibility again for each placement. The reviewed index is specific to the supplied media.
+
+**Research mode.** The Python API accepts optional `semantic_provider` and `sessions` arguments. These enable targeted language and visual inspection. Setting environment variables alone does not inject them into the batch writer. The provider controls are `VISION_FREE_PROVIDER` and `VISION_REQUEST_LIMIT` (default zero). Keep credentials local. External responses may vary, time out or fail validation.
+
+In a separate NVIDIA pilot, a modified request expressed a $95 shared limit in unfamiliar language. Validating the extracted rule changed the proposed spend from $125 to $95. This was a controlled test on a modified input. The original `case_82` has a $110 limit. A missed rule remains a risk in offline mode.
+
+## Evaluation
+
+Start with the evidence behind a decision. An existing citation ID alone cannot establish that a claim is true.
+
+```mermaid
+flowchart TD
+    A[Rendered row and case evidence] --> B{Source, arithmetic and policy checks pass?}
+    B -->|No| C[FAIL]
+    C --> D[Stop CSV replacement]
+    B -->|Yes| E{Unresolved alternatives?}
+    E -->|Yes| F[REVIEW]
+    E -->|No| G[PASS]
+    F --> H{All expected IDs in order and no failures?}
+    G --> H
+    H -->|Yes| I[Publish CSV and save reports]
+    H -->|No| D
+```
+
+[Financial verification](evaluation/allocation.py) recomputes feasibility. [Experiment checks](evaluation/experiments.py) inspect arm membership, pooling and trial costs. [Claim checks](evaluation/claims.py) look for unsupported approvals, guarantees and other inconsistencies. A **REVIEW** row passes the implemented checks but has unresolved evidence. **FAIL** or incorrect case coverage prevents the batch writer from replacing the CSV.
+
+The verifier shares some evidence interpretation and visual annotations with the agent. Both can miss the same misunderstanding. These checks establish consistency within the implemented rules. Hidden decision accuracy and global optimality remain unknown.
+
+### Recorded results on the supplied release
+
+| Check | Result | Interpretation |
+| --- | ---: | --- |
+| Worked allocations and unallocated balances | 37/37 | All worked plans matched, including 59/59 funded amounts. |
+| Worked measurements | 270/270 primary, 206/206 numeric secondary | The remaining 64 secondary values were correctly null. Numeric tolerance was 0.005 in the reported unit. |
+| Primary citation sets | 269/270 | In `case_01`, the agent also cites `outcome-report_08` for the measured outcome. |
+| Paired requests | 171/171 with different visible evidence | Identical question text can lead to different measurements. A cap can still keep the allocation unchanged. |
+| Scored decisions | 466 PASS, 34 REVIEW, 0 FAIL | 500 cases. Seven reviews withheld the entire budget. |
+| Spend | $62,074 funded, $8,062 held | 344 full allocations, 145 partial allocations and 11 full holds. |
+| Creative clearance | 63 approved, 41 rejected, 31 unverified | 135 deliveries needed clearance. The integrated plan changed 57 cases versus the baseline. |
+| Model usage | 0 fresh calls, $0 incremental API cost | Reviewed evidence reused seven historical calls totaling 17,354 provider-reported tokens. |
+
+## Reproduce the checks
+
+Run these commands with the virtual environment active. The release run passed 134 tests.
+
+```bash
+python -B -m unittest discover -s code/tests
+python -B code/benchmark.py
+python -B -X utf8 code/solution.py --output replay.csv --reports replay_reports
+python -c "from pathlib import Path; import hashlib; print(hashlib.sha256(Path('replay.csv').read_bytes()).hexdigest())"
+```
+
+Expected CSV SHA-256 for the supplied dataset and this offline release
+
 ```text
-CampaignAgent.answer(case_id)
-  -> read-only SQLite + briefs -> cutoff-filtered records
-     |-> report selection -> exact metrics -> assignment and pooling checks
-     |-> served media + signed rules -> delivery-level creative clearance
-  -> feasible candidates -> allocation -> separately priced trial
-  -> evidence, comparisons and recommendations -> eight output fields
-  -> independent checks and scored trace -> CSV and reports
+721e3ad4da8cc61f646040e897413f34845364e74a227c344e02f99395f238cc
 ```
 
-The Python API in `solution.py` accepts an open Archive. The batch writer calls the API once per request. A failed check prevents replacement of the output. `main.py` is the earlier diagnostic CLI. Its `--plan` option shows the conservative baseline without visual clearance. Use the scored API for integrated decisions.
+The benchmark and `main.py --plan` expose the conservative allocation baseline ($54,294 funded). Use `solution.py` for the integrated result ($62,074). The $7,780 difference measures a change in spending, not a demonstrated increase in returns. Runtime and report timestamps can vary.
 
-## How visual and language evidence affect decisions
+### Explore the archive
 
-The initial offline plan identified 71 distinct approval tasks. We inspected the actual stills and original video frames locally with Pillow and PyAV. The reviewed observation index in `vision/observations.py` stores descriptions keyed by full content digest, inspected interval and crop, with timestamps measured from the linked original. One visual observation can serve several questions. Facts include details from prior Gemini and NVIDIA calls rechecked against local pixels. Other entries were annotated during development from contact sheets, enlarged details or a denser timeline. For the unpriced phone window we reviewed all 111 frames. For the near-silent graphic we also checked decoded audio. This index contains factual features, never funding amounts or placement decisions. Scoring rehashes assets. It does not rerun the visual models.
-
-`vision/eligibility.py` joins these facts to each delivered attachment. Current instructions determine the required features, caption, action, ordering and crop. Unknown footage cannot clear a required scene. A sparse miss stays unverified. An approved unit can still fail the financial checks. The same footage supplies the cast introduction at 0.875876 seconds and the sharing screen at 9.926593 seconds in different windows. Only a matching placement can use each fact. The Amul crop removes the conflicting address. The full storefront remains a distinct observation.
-
-`semantic.py` provides a hybrid semantic business-rule interpreter (`interpret_business`) that runs deterministic extraction (`business.py`) first and selectively invokes the configured Gemini or NVIDIA provider only when deterministic parsing leaves unresolved ambiguity or unfamiliar restriction phrasing. Every AI-extracted excerpt, member ad ID, effective date, and dollar amount is deterministically validated against the original request and `AdLimit` records, distinguishing `confirmed`, `absent`, `contradictory`, and `unresolved` restrictions. Unresolved mandatory restrictions hold spend rather than silently clearing. `CampaignAgent` passes validated semantic rules into `vision/eligibility.py`, `measurement/terms.py`, `allocation/contracts.py`, `allocation/engine.py`, and `experiments/proposals.py`.
-
-The optional `reason.py` uses the existing provider interface to interpret short signed clauses and disputed assignment descriptions. It accepts only complete enums tied to local source identifiers. Both providers returned usable audit suggestions for seven ambiguous experiments. They agreed on four risk labels. Disagreement triggers a request to reconcile rosters or match audiences. No model can declare an assignment safe, supply a price or approve spending. Both larger creative batches failed validation and were discarded. The current default offline run uses reviewed clause vocabulary, deterministic semantic extraction, and verified local facts (`0` fresh API calls, USD `0` incremental cost). Novel language and previously unseen media require authorized live review.
-
-The offline path has no paid fallback. Optional research only uses local `GEMINI_API_KEY` or `NVIDIA_API_KEY`, `VISION_FREE_PROVIDER` set to gemini or nvidia and `VISION_REQUEST_LIMIT` set to a confirmed allowance. Default limit is zero. No .env is required. The semantic reviewer reserves at most two attempts per provider in a local journal before transmission. Never send records or images without permission. Earlier visual pilot and inspection commands are for diagnostics and may need local development caches for replay. External models are nondeterministic. The usage report separates historical calls, rejected attempts, reuse and fresh calls. Free access was confirmed for the original experiments only.
-
-## Verification and observed results
-
-- 134 automated tests passed. Tests exercise altered allocations, late reports, zero denominators, contradictory assignments, revoked clearance, changed attachment order, missing windows, invalid model references, bad timestamps, tampered CSV fields, pre-serialization claim fabrications, unfamiliar paraphrases, negated vs. mandatory prohibitions, misleading revenue/per-unit excerpts, mocked/live-path hybrid AI semantic and multimodal integration, and interactive/non-interactive CLI behavior.
-- The API matched 37 of 37 worked allocations and balances and all 59 funded amounts. Primary numbers and both statuses matched 270 of 270. All 206 numeric secondary values and 64 secondary nulls matched. Primary citation agreement was 269 of 270. In case_01 we retained outcome-report_08 because it supports the measured result even though the worked citation list omits it.
-- All 171 paired requests changed visible evidence. Primary measurements changed in 162 pairs. Funded ad, region or amount changed in 161 pairs. A different report can leave a binding cap unchanged.
-- The earlier baseline funded USD 54,294. Adding clearance changed 57 requests and funded USD 62,074 of USD 70,136 (USD 8,062 unallocated across 577 funded placements). There were 344 fully funded, 145 partial and 11 held requests. Across 135 deliveries requiring creative review (1,584 total deliveries), 63 were approved, 41 rejected and 31 unverified.
-- The full scored run took ~8-12 seconds including evaluation on the development machine. There were 96 completed comparisons and 145 proposals. Of 500 verdicts, 466 passed and 34 retain unresolved alternatives or evidence (7 with zero rollout spend). No implemented constraint or citation check failed. This is a consistency result; hidden accuracy is unknown.
-- In a bounded 6-call free live pilot (4 Gemini + 2 NVIDIA, USD 0), NVIDIA `nemotron-3-nano-omni-30b-a3b-reasoning` resolved an unfamiliar USD 95 spending ceiling (`"cannot go past $95 starting 2026-10-05"`) and changed the allocation from USD 125.0 to USD 95.0 (USD 72.0 + USD 23.0), while Gemini `gemini-3.8-flash` inspected uncached `case_78` media via `CampaignAgent` and preserved unverified hold (USD 0 funded).
-
-`evaluation/scored.py` and `evaluation/claims.py` check the serialized values and pre-serialization plan/proposal/comparison structures against source-backed measurements, independent date/amount ceiling scans, mandatory creative rules, and fabricated-claim patterns. They also test for a better one-cent exchange on simple divisible buys. No causal effect is inferred from clicks. New footage without served times remains unverified. Missing proofs of distinct participants prevent pooling.
-
-## Interactive & Command-Line Interface (`cli.py`)
-
-`code/cli.py` provides a pure-stdlib interactive and non-interactive interface over `CampaignAgent` without modifying the official batch solver or output schema:
-
-```powershell
-# Interactive menu (analyze, explore campaigns, custom questions, generate, benchmark, status)
-.\.venv\Scripts\python.exe -B -X utf8 code/cli.py
-
-# Non-interactive commands
-.\.venv\Scripts\python.exe -B -X utf8 code/cli.py analyze case_216
-.\.venv\Scripts\python.exe -B -X utf8 code/cli.py analyze case_82 --json --export tmp/case_82.json
-.\.venv\Scripts\python.exe -B -X utf8 code/cli.py search CHAGEE
-.\.venv\Scripts\python.exe -B -X utf8 code/cli.py campaigns
-.\.venv\Scripts\python.exe -B -X utf8 code/cli.py status --no-color
+```bash
+python code/cli.py
+python code/cli.py campaigns
+python code/cli.py search Cursor
+python code/cli.py analyze case_82 --json
+python code/cli.py analyze case_513 --trace
 ```
 
-Custom questions in interactive mode use an existing case's SQLite scope/delivery records as an in-memory template while evaluating the custom question, budget, objective, and `as_of` date without modifying `output.csv` or `dataset/`.
+In the interactive report, use **e** for citations, **t** for the trace and **j** for JSON. Try `case_82` to see a shared cap, or `case_513` for the pickup decision at the top of this guide.
 
-## Diagnostic commands
-
-```powershell
-.\.venv\Scripts\python.exe -B -m unittest discover -s code/tests
-.\.venv\Scripts\python.exe -B code/benchmark.py
-.\.venv\Scripts\python.exe -B code/main.py case_164 --trace
-.\.venv\Scripts\python.exe -B code/main.py case_323 --metrics
-.\.venv\Scripts\python.exe -B code/main.py case_293 --plan
-.\.venv\Scripts\python.exe -B code/creative_review.py --case case_216
-.\.venv\Scripts\python.exe -B code/pilot.py
-```
-
-The benchmark measures the earlier deterministic solver. The release tests also compare the integrated API to all worked plans. Worked answers and pilot reference labels are isolated in evaluation modules.
-
-## Data flow
-
-- `models.py` defines immutable request, brief, source and bundle records. Missing rows appear as empty collections. A zero is a measured value. A null count with an expected settlement remains pending even after that date until a separate published result supplies a value. A missing count without a settlement date is unavailable. Snapshot status describes the reported field only. The measurement engine checks measurement definitions and full observation windows.
-- `retrieval/archive.py` opens eight read-only SQLite files and reads requests and briefs. Its raw getters can return future records. Keep the raw archive inside retrieval. The shared catalog and briefs are cached by ID.
-- `retrieval/evidence.py` builds a decision bundle with `build_evidence_bundle(archive, case_id)`. Use `retrieve_with_trace` for evaluation. Only the bundle should reach decision logic. The trace records tool inputs, considered IDs, missing information and exclusions. Comparison assignments use the composite comparison, arm and delivery key.
-- The cutoff includes the request date. A limit must be both published and effective by then. The decision deadline does not extend the evidence window. All visible snapshots remain separate. A published earlier record can later be superseded. Ineligible scopes remain available for explaining rejected options. The scope reason describes the supplied flag or zero cap without inferring the client's motivation.
-- Peer records require a matching campaign and a scope without a client case. Explicit delivery references narrow the lookup. Otherwise a named brand in the request selects candidate peer records. A matching brand alone does not establish comparability.
-- `evaluation/reference.py` reads worked plans only for offline checks. It validates cited IDs against visible sources, observed client placements, scope budgets and single applicable ad caps. It does not verify prose, select competing limit versions or score predictions. `PlanFacts` exposes order-independent decision fields and numeric values.
-- `evaluation/pairs.py` groups scored rows by every input field except the case ID. It compares multisets of visible records with local IDs removed, preserving ad IDs and placement relationships. Different evidence does not imply different allocations.
-- `benchmark.py` times opening the archive and retrieving all bundles with traces separately. Sample validation and pair comparison run outside the retrieval timer.
-
-## Measurement and verification
-
-`measurement.measure(bundle)` evaluates each client delivery separately, including ineligible deliveries for audit. Never sum competing snapshots. A scope can have several deliveries of one ad, and pooling those deliveries requires an assignment review. The CLI prints exact ratios as strings such as `11183/1300`. Monetary inputs use Decimal. The only intentional rounding in decision logic is the required floor for fixed bookings.
-
-- `measurement/selection.py` checks event, stage, definition and report authority before ordering compatible versions. A pending review can supersede a previously measured rate. If two definitions cannot be reconciled the observation is unavailable and the conflict is recorded.
-- `measurement/terms.py` interprets a limited set of explicit terms. A future interpreter can be passed as the second argument to `measure`. It receives the filtered bundle, one delivery and its selected limit and returns a Terms record. Ambiguous terms belong in its flags. The default interpreter does not read arbitrary contract language reliably.
-- `measurement/engine.py` records the inputs, source IDs, explanations and rejections for each metric. A reported count of zero yields zero volume and undefined cost per outcome. A partial rate cannot prove compliance. A monetary ceiling applies before other placements use shared funds. Fulfillment capacity stays in its original unit. Neither a ceiling nor a confirmed measurement authorizes spend.
-- `evaluation/verify.py` checks source relationships and arithmetic identities using the underlying counts and spend. For a projected count it checks both inequalities around the floor. It accepts the interpreted business terms as inputs, so arithmetic verification alone cannot validate an interpretation.
-- `evaluation/metrics.py` compares the placements actually covered by worked examples. Numerical tolerance is 0.005 in the reported unit. Nulls, statuses, inclusive limit checks and exact report IDs in the cited source set are measured separately. Pair diagnostics compare unordered values and states across all deliveries. A change in an ineligible delivery may affect this diagnostic without affecting a future plan.
-
-## Allocation diagnostics
-
-`allocation.allocate(bundle)` returns one internal plan with the funding or rejection reasons for every placement. The evidence on each candidate includes the delivery measurements, approval IDs and applicable ceilings. The CLI prints the complete plan in JSON. The release evaluator runs alongside the agent.
-
-- `contracts.py` reads the supported signed quote formats. A combined option names every indivisible line and its projected qualifying and review counts. Two options sharing a placement cannot be bought together. A change in the local or account-wide limit changes the feasible options without changing the solver.
-- `candidates.py` separates historical merit from eligibility. Split deliveries can be pooled only on a supported common assignment with matching review windows. The rate uses sums of underlying counts. Missing evidence or unresolved production clearance can block a placement even when the historical cost is low.
-- `engine.py` ranks divisible spend by qualifying outcomes or net contribution per dollar inside the current budget and caps. It treats historical rates as a ranking signal for this decision. It flags buys above observed spend when no local or shared dollar cap is supplied. A positive unit capacity is converted to a whole-cent ceiling using the observed yield. Actual future volume can differ.
-- When the caps form nested groups, moving a dollar to a better available placement improves the objective. Crossing groups can break this argument. Suppose A and B share a one-dollar scope, and A and C share a one-dollar group. A earns 10 per dollar, B and C earn 9 each. With two dollars available, greedy takes A and earns 10. B plus C earns 18. For crossing groups the solver enumerates fill orders. This is intended for the small supplied cases, with at most six client deliveries and one shared group. It is not a general-purpose large linear solver.
-- Fixed blocks are compared by total projected return. A 71-dollar block for seven outcomes has a better rate than a 150-dollar block for eleven, but an exclusive volume purchase favors eleven. For signed combined options the solver enumerates subsets and checks both combined and market-specific rates using the supplied forecasts. Unsupported quote formats require review.
-- `evaluation/allocation.py` independently recomputes feasibility from the filtered bundle and fresh measurements. It shares the terms interpreter and checks arithmetic and constraints independently of ranking. The benchmark reports exact funded placement sets, amount matches across the union of funded keys, remaining balances and detected violations. The scored run has no reference decisions. These checks cannot prove optimality or validate every natural-language interpretation.
-
-## Experiment review
-
-Inspect `--plan` for `comparisons`, `proposal` and the per-decision `scale_check`. The comparison engine answers three separate questions.
-
-1. **Can the records be added?** The local reader in `experiments/semantics.py` looks for evidence of unique assignment across batches. A randomized split alone does not establish this. The engine also checks delivery IDs, scope, creative, dates, selected definitions, financial terms and review windows. An unsafe arm has no combined totals. Its measurements remain visible on individual candidates. A signed count correction replaces the earlier count through the measurement layer.
-2. **Which arm clears the limit?** The engine sums spend and qualifying outcomes, then computes the objective. The pooled rate uses total events divided by total reviewed units. Deltas are the second arm minus the first in sorted arm ID order. Secondary differences use percentage points. A lower cost can still lose on the secondary requirement. Rollout caps and production approval apply separately.
-3. **What can we attribute?** The engine compares the assignment record with cohort settings, catalog fields and recorded playback bounds. A matched randomized design can isolate one observed change. Multiple edits support a whole-ad comparison. Unknown randomization limits a usable comparison to descriptive results. Pending outcomes, conflicting controls and uninspected creative details limit conclusions. These labels describe the design and observed cohort. They provide no statistical significance or guarantee of future performance.
-
-The local language reader recognizes limited wording and can miss paraphrases. Pass the same replacement `Interpreter` to `allocate` and `verify_plan` to supply an evidence-backed `Design`. The reader receives filtered assignment rows only. It cannot authorize spend or override conflicting scopes. `experiments/proposals.py` similarly separates trial intent and quotes from the arithmetic in `trials.py`. Unpriced ideas are drafts. Where price is the only supplied constraint, feasibility covers price alone. Timed quotes use full delivery days rounded up, followed by the reporting delay, with the start date as day zero. The estimated balance after a trial is hypothetical. Only current rollout reduces the actual balance.
-
-`evaluation/experiments.py` checks membership, cited records, metric identities, contrasts, eligible leaders and quote feasibility without calling the comparison or trial calculators. The verifier shares interpretation inputs, so a mistaken interpretation can survive verification. The benchmark combines both dataset splits for experiment diagnostics and reports sample agreement separately.
-
-For a buy above historical spend without a local dollar cap, the scale check reports the excess and the next eligible alternative. The break-even ratio is the alternative's historical yield divided by the selected placement's yield. If marginal yield falls below that fraction of the selected placement's historical yield, re-evaluate the next dollar. This assumes the alternative holds its own observed yield.
+**Scope of the demo.** Custom questions reuse a template's existing evidence. Keep its original cutoff because editing the date does not rebuild the historical bundle. Use the scored API for decisions that require the full retrieval path, including peer creative lookup. A peer's ad can suggest a test, but audience differences limit direct comparisons. New archives must follow the kickoff schema.
