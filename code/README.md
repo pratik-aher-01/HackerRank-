@@ -47,7 +47,7 @@ The offline path has no paid fallback. Optional research only uses local `GEMINI
 
 ## Verification and observed results
 
-- 130 automated tests passed. Tests exercise altered allocations, late reports, zero denominators, contradictory assignments, revoked clearance, changed attachment order, missing windows, invalid model references, bad timestamps, tampered CSV fields, pre-serialization claim fabrications, unfamiliar paraphrases, negated vs. mandatory prohibitions, misleading revenue/per-unit excerpts, and mocked/live-path hybrid AI semantic and multimodal integration.
+- 134 automated tests passed. Tests exercise altered allocations, late reports, zero denominators, contradictory assignments, revoked clearance, changed attachment order, missing windows, invalid model references, bad timestamps, tampered CSV fields, pre-serialization claim fabrications, unfamiliar paraphrases, negated vs. mandatory prohibitions, misleading revenue/per-unit excerpts, mocked/live-path hybrid AI semantic and multimodal integration, and interactive/non-interactive CLI behavior.
 - The API matched 37 of 37 worked allocations and balances and all 59 funded amounts. Primary numbers and both statuses matched 270 of 270. All 206 numeric secondary values and 64 secondary nulls matched. Primary citation agreement was 269 of 270. In case_01 we retained outcome-report_08 because it supports the measured result even though the worked citation list omits it.
 - All 171 paired requests changed visible evidence. Primary measurements changed in 162 pairs. Funded ad, region or amount changed in 161 pairs. A different report can leave a binding cap unchanged.
 - The earlier baseline funded USD 54,294. Adding clearance changed 57 requests and funded USD 62,074 of USD 70,136 (USD 8,062 unallocated across 577 funded placements). There were 344 fully funded, 145 partial and 11 held requests. Across 135 deliveries requiring creative review (1,584 total deliveries), 63 were approved, 41 rejected and 31 unverified.
@@ -55,6 +55,24 @@ The offline path has no paid fallback. Optional research only uses local `GEMINI
 - In a bounded 6-call free live pilot (4 Gemini + 2 NVIDIA, USD 0), NVIDIA `nemotron-3-nano-omni-30b-a3b-reasoning` resolved an unfamiliar USD 95 spending ceiling (`"cannot go past $95 starting 2026-10-05"`) and changed the allocation from USD 125.0 to USD 95.0 (USD 72.0 + USD 23.0), while Gemini `gemini-3.8-flash` inspected uncached `case_78` media via `CampaignAgent` and preserved unverified hold (USD 0 funded).
 
 `evaluation/scored.py` and `evaluation/claims.py` check the serialized values and pre-serialization plan/proposal/comparison structures against source-backed measurements, independent date/amount ceiling scans, mandatory creative rules, and fabricated-claim patterns. They also test for a better one-cent exchange on simple divisible buys. No causal effect is inferred from clicks. New footage without served times remains unverified. Missing proofs of distinct participants prevent pooling.
+
+## Interactive & Command-Line Interface (`cli.py`)
+
+`code/cli.py` provides a pure-stdlib interactive and non-interactive interface over `CampaignAgent` without modifying the official batch solver or output schema:
+
+```powershell
+# Interactive menu (analyze, explore campaigns, custom questions, generate, benchmark, status)
+.\.venv\Scripts\python.exe -B -X utf8 code/cli.py
+
+# Non-interactive commands
+.\.venv\Scripts\python.exe -B -X utf8 code/cli.py analyze case_216
+.\.venv\Scripts\python.exe -B -X utf8 code/cli.py analyze case_82 --json --export tmp/case_82.json
+.\.venv\Scripts\python.exe -B -X utf8 code/cli.py search CHAGEE
+.\.venv\Scripts\python.exe -B -X utf8 code/cli.py campaigns
+.\.venv\Scripts\python.exe -B -X utf8 code/cli.py status --no-color
+```
+
+Custom questions in interactive mode use an existing case's SQLite scope/delivery records as an in-memory template while evaluating the custom question, budget, objective, and `as_of` date without modifying `output.csv` or `dataset/`.
 
 ## Diagnostic commands
 
