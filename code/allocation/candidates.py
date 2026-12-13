@@ -29,16 +29,17 @@ def capacity_ceiling(units: int, count: int, spend: Fraction) -> Decimal:
     return Decimal((100 * units * spend) // count) / 100
 
 
-def candidates(b: EvidenceBundle, measurements: tuple[Measurement, ...], policy: Contract, findings):
+def candidates(b: EvidenceBundle, measurements: tuple[Measurement, ...], policy: Contract, findings,
+               clearances=None):
     grouped = defaultdict(list)
     for m in measurements:
         grouped[m.scope_id, m.ad_id].append(m)
     scopes = {s.scope_id: s for s in b.client.scopes}
     for key, rows in grouped.items():
-        yield _candidate(b, key, tuple(rows), scopes[key[0]], policy, findings)
+        yield _candidate(b, key, tuple(rows), scopes[key[0]], policy, findings, clearances)
 
 
-def _candidate(b, key, rows, scope, policy, findings):
+def _candidate(b, key, rows, scope, policy, findings, clearances):
     r = b.request
     first = rows[0]
     terms = first.terms
@@ -51,8 +52,18 @@ def _candidate(b, key, rows, scope, policy, findings):
         blocked.append("No available spend or fulfillment room. Reopen the binding limit")
     if ceiling is None:
         review.append("Reconcile the conflicting spending limits")
-    if policy.review:
-        review.append(policy.review)
+    if clearances is None or not policy.review.startswith("Verify the served creative") and policy.review:
+        if policy.review:
+            review.append(policy.review)
+    elif scope.eligible:
+        for row in rows:
+            approval = clearances.get(row.delivery_id)
+            if not approval or approval.state == "not-required" and policy.review:
+                review.append(policy.review or "Missing clearance")
+            elif approval.state == "rejected":
+                blocked.append(approval.reason)
+            elif approval.state == "unverified":
+                review.append(approval.reason)
     if not combined and scope.eligible:
         review.extend(first.unresolved)
     sources = {src for m in rows for part in (m.primary, m.secondary, m.restrictions)

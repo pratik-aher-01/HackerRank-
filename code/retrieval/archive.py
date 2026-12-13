@@ -168,6 +168,16 @@ class Archive:
             return tuple(d for d in peers if d.delivery_id in named)
         return tuple(d for d in peers if self._ads[d.ad_id].brand.casefold() in request.question.casefold())
 
+    def peer_creatives(self, request):
+        """Catalog only. Do not widen a named performance extract."""
+        rows = self._db.execute("""
+            SELECT DISTINCT a.ad_id FROM ads a JOIN delivery_report d USING(ad_id)
+            JOIN case_scopes s USING(scope_id)
+            WHERE a.ad_source='peer' AND a.campaign_id=? AND s.case_id IS NULL
+              AND d.delivery_date<=? ORDER BY a.ad_id
+        """, (request.campaign_id, request.as_of.isoformat()))
+        return tuple(self._ads[k] for k, in rows if self._ads[k].brand.casefold() in request.question.casefold())
+
     def get_peer_scope(self, scope_id: str) -> CaseScope:
         scope, = self._rows(CaseScope, """
             SELECT * FROM case_scopes WHERE scope_id=? AND case_id IS NULL

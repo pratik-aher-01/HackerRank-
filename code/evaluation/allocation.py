@@ -37,7 +37,7 @@ def _package_violations(rules, request, plan, funded, groups):
     return errors
 
 
-def verify_plan(b: EvidenceBundle, plan: Plan, reader: Interpreter = interpret) -> list[str]:
+def verify_plan(b: EvidenceBundle, plan: Plan, reader: Interpreter = interpret, *, clearances=None) -> list[str]:
     """Use fresh measurements, never trust the candidate's merit or eligibility bit."""
     r = b.request
     rules = contract(b)
@@ -59,7 +59,7 @@ def verify_plan(b: EvidenceBundle, plan: Plan, reader: Interpreter = interpret) 
         errors.append("budget conservation")
     errors.extend(verify_experiments(b, plan, metrics, reader))
     funded = plan.amounts
-    if funded and rules.review:
+    if funded and rules.review and (clearances is None or not rules.review.startswith("Verify the served creative")):
         errors.append("unresolved approval")
     if rules.kind == "combined":
         errors.extend(_package_violations(rules, r, plan, funded, groups))
@@ -75,6 +75,13 @@ def verify_plan(b: EvidenceBundle, plan: Plan, reader: Interpreter = interpret) 
         sid, ad = c.key
         totals[sid] += amount
         items = groups[c.key]
+        if clearances is not None:
+            for row in items:
+                gate = clearances.get(row.delivery_id)
+                if (not gate or gate.state not in ("approved", "not-required")
+                        or rules.review and gate.state != "approved"
+                        or not {ad, row.delivery_id} <= set(gate.sources)):
+                    errors.append("missing creative authorization")
         m = items[0]
         required = {s for x in items for field in (x.primary, x.secondary, x.restrictions)
                     for s in field.sources}

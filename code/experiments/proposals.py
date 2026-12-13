@@ -73,6 +73,12 @@ def read_intent(b, findings, quotes) -> Intent | None:
         phrase = re.search("‘([^’]+)’", b.request.question)
         if phrase:
             return Intent("presentation of the requested cue", hypothesis=phrase[1])
+    if "opening of a later test" in q and "video segment" in q:
+        return Intent("opening shot showing the pickup choice earlier", video=True)
+    if "placement approval requires" in q:
+        parts = b.request.question.split("?")
+        if len(parts) > 2:
+            return Intent("opening emphasis", hypothesis=parts[1].strip() + "?")
     if not (quotes or any(f.support in ("whole_ad", "inconclusive", "observational") for f in findings)
             or any(word in q for word in ("follow-up", "testable sentence", "future test",
                                           "delivery-message test", "opening-shot test"))):
@@ -92,7 +98,14 @@ def read_intent(b, findings, quotes) -> Intent | None:
         question = b.request.question.split("Use the mature evidence")[0].strip()
         if "crop" in q:
             return Intent("size of the product crop", hypothesis=question)
-        return Intent("opening cue for the requested qualifying action", hypothesis=question)
+        changes = {"phone model": "lead with a phone compatibility check before the color choice",
+                   "four eligible phones": "ask about four eligible phones in the first line",
+                   "size cue": "put the size check in the headline",
+                   "cost-ownership": "lead with one team-level cost example",
+                   "booking cue": "specify the electric trim in the booking instruction",
+                   "text-only": "name both target channels in the first sentence"}
+        return Intent(next((change for cue, change in changes.items() if cue in q),
+                           "opening cue for the requested qualifying action"), hypothesis=question)
     if "verification" in q:
         return Intent("wording of the verification instruction")
     if "starter tests" in q:

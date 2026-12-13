@@ -152,11 +152,11 @@ def _packages(b, policy, eligible, caps):
     return best, chosen, tuple(checks)
 
 
-def allocate(b: EvidenceBundle, reader: Interpreter = interpret) -> Plan:
+def allocate(b: EvidenceBundle, reader: Interpreter = interpret, *, clearances=None) -> Plan:
     policy = contract(b)
     metrics = measure(b)
     findings = analyze(b, metrics, reader)
-    rows = tuple(candidates(b, metrics, policy, findings))
+    rows = tuple(candidates(b, metrics, policy, findings, clearances))
     eligible = [c for c in rows if not c.blockers]
     budget = b.request.budget_usd
     caps = {s.scope_id: s.max_spend_usd if s.max_spend_usd is not None else budget
